@@ -586,8 +586,9 @@ pub fn submit_target_cancel_otp(
     account_id: String,
     account_label: String,
     code: String,
+    session_key: Option<String>,
 ) -> Result<(), String> {
-    crate::browser::submit_target_cancel_otp(&app, account_id, account_label, code)
+    crate::browser::submit_target_cancel_otp(&app, account_id, account_label, code, session_key)
 }
 
 #[tauri::command]

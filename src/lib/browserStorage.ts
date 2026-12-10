@@ -41,6 +41,7 @@ import {
 } from "./localDataStore";
 import type {
   AccountCategory,
+  AutomationEntry,
   CardCategory,
   Credential,
   CreditCard,
@@ -86,6 +87,7 @@ const KEYS = {
   proxyPool: "profile-generator:proxy-pool",
   proxyGroups: "profile-generator:proxy-groups",
   proxyAssignments: "profile-generator:proxy-assignments",
+  entries: "profile-generator:entries",
   imapSettings: "profile-generator:imap-settings",
   imapMail: "profile-generator:imap-mail",
   orders: "profile-generator:orders",
@@ -1109,6 +1111,50 @@ export async function listProxies(): Promise<ProxyEntry[]> {
   return Object.values(stored)
     .map(normalizeProxyEntry)
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+}
+
+const ENTRY_SOURCES = new Set<AutomationEntry["accountSource"]>(["credential", "imap"]);
+const ENTRY_STATUSES = new Set<AutomationEntry["status"]>(["queued", "success", "failed"]);
+
+function normalizeAutomationEntry(raw: Partial<AutomationEntry> | null | undefined): AutomationEntry | null {
+  if (!raw?.id || !raw.site?.trim() || !raw.accountId?.trim() || !raw.automationId?.trim()) {
+    return null;
+  }
+  if (!raw.accountSource || !ENTRY_SOURCES.has(raw.accountSource)) {
+    return null;
+  }
+  const createdAt = raw.createdAt?.trim() || new Date().toISOString();
+  return {
+    id: raw.id,
+    site: raw.site.trim(),
+    accountSource: raw.accountSource,
+    accountId: raw.accountId.trim(),
+    accountLabel: raw.accountLabel?.trim() || raw.accountId.trim(),
+    automationId: raw.automationId.trim(),
+    status: raw.status && ENTRY_STATUSES.has(raw.status) ? raw.status : "queued",
+    message: raw.message?.trim() || "",
+    createdAt,
+    updatedAt: raw.updatedAt?.trim() || createdAt,
+    finishedAt: raw.finishedAt?.trim() || undefined,
+  };
+}
+
+export async function listEntries(): Promise<AutomationEntry[]> {
+  await ensureDataKey(KEYS.entries);
+  return Object.values(readMap<Partial<AutomationEntry>>(KEYS.entries))
+    .map((entry) => normalizeAutomationEntry(entry))
+    .filter((entry): entry is AutomationEntry => entry !== null)
+    .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+}
+
+export async function saveEntries(entries: AutomationEntry[]): Promise<void> {
+  const map: Record<string, AutomationEntry> = {};
+  for (const entry of entries) {
+    const normalized = normalizeAutomationEntry(entry);
+    if (normalized) map[normalized.id] = normalized;
+  }
+  writeMap(KEYS.entries, map);
+  await persistMap();
 }
 
 export async function saveProxies(proxies: ProxyEntry[]): Promise<void> {

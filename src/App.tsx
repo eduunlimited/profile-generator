@@ -44,6 +44,8 @@ import { LicenseGate, useAppUpdateChecks } from "./components/LicenseGate";
 
 import { BrowserSessionsPanel } from "./modules/browserSessions";
 
+import { EntriesPanel } from "./modules/entries";
+
 import { useAppData } from "./hooks/useAppData";
 
 import { useConfirmDelete } from "./hooks/useConfirmDelete";
@@ -69,6 +71,7 @@ const TAB_CONTEXT: Record<AppTab, { title: string; hint: string }> = {
   performance: { title: "Order Performance", hint: "Last 5 orders · per email" },
   jigs: { title: "Jig Presets", hint: "Name · address · export rules" },
   sessions: { title: "Browser Sessions", hint: "Account pool · Camoufox · cookies" },
+  entries: { title: "Entries", hint: "Load accounts · assign automation · results" },
   settings: { title: "Settings", hint: "API keys · app settings" },
 };
 
@@ -1028,6 +1031,10 @@ function AppContent() {
 
             <BrowserSessionsPanel credentials={credentials} profiles={profiles} />
 
+          ) : null}
+
+          {activeTab === "entries" ? (
+            <EntriesPanel credentials={credentials} />
           ) : null}
 
 

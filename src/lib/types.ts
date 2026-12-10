@@ -625,6 +625,25 @@ export interface ParsedOrder {
   updatedAt: string;
 }
 
+export type EntryAccountSource = "credential" | "imap";
+
+export type EntryStatus = "queued" | "success" | "failed";
+
+/** One account assigned to an automation. Runners update status later. */
+export interface AutomationEntry {
+  id: string;
+  site: string;
+  accountSource: EntryAccountSource;
+  accountId: string;
+  accountLabel: string;
+  automationId: string;
+  status: EntryStatus;
+  message: string;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
 export type AppTab =
   | "profiles"
   | "master"
@@ -633,6 +652,7 @@ export type AppTab =
   | "credentials"
   | "jigs"
   | "sessions"
+  | "entries"
   | "mail"
   | "orders"
   | "performance"

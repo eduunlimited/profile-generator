@@ -20,9 +20,16 @@ export interface ProxyEntry {
   createdAt: string;
 }
 
+export interface LegacyBrowserSessionRef {
+  accountId: string;
+  accountLabel: string;
+}
+
 export interface BrowserSessionLaunchRequest {
   accountId: string;
   accountLabel: string;
+  sessionKey?: string;
+  legacySessions?: LegacyBrowserSessionRef[];
   startUrl?: string;
   proxyServer?: string;
   timezone?: string;

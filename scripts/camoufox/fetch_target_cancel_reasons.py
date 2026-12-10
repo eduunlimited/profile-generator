@@ -26,13 +26,13 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from camoufox_factory import (  # noqa: E402
-    build_camoufox_kwargs,
-    load_fingerprint,
+    import_storage_state_once,
     parse_proxy_server,
-    save_fingerprint,
+    prepare_camoufox_launch,
+    prepare_email_session,
+    shutdown_camoufox,
+    storage_state_path as session_storage_state_path,
 )
-
-from playwright.async_api import PlaywrightContextManager  # noqa: E402
 
 TARGET_API_KEY = "f5e5f35b610d54dff3f3c9087c837f479f22686e"
 TARGET_ORDER_URL = (
@@ -445,28 +445,6 @@ async def _login_with_otp(page: Any, context: Any, email: str, session_dir: Path
         raise RuntimeError("Target sign-in did not complete after the email code.")
 
 
-async def _create_session_context(browser: Any, storage_state_path: Path) -> Any:
-    for existing in list(browser.contexts):
-        with suppress(Exception):
-            await existing.close()
-    if storage_state_path.exists():
-        return await browser.new_context(storage_state=str(storage_state_path))
-    return await browser.new_context()
-
-
-async def _shutdown_camoufox(cm: Any, browser: Any, context: Any) -> None:
-    with suppress(Exception):
-        await context.storage_state()
-    with suppress(Exception):
-        await context.close()
-    with suppress(Exception):
-        if browser.is_connected():
-            await browser.close()
-    cm.browser = None
-    with suppress(Exception):
-        await PlaywrightContextManager.__aexit__(cm, None, None, None)
-
-
 async def fetch_orders_in_browser(context: Any, order_ids: list[str]) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for index, order_id in enumerate(order_ids, start=1):
@@ -499,10 +477,14 @@ async def run(request: dict[str, Any]) -> None:
     if not email or not session_dir or not order_ids:
         _fail("email, sessionDir, and orderIds are required.")
 
-    session_dir.mkdir(parents=True, exist_ok=True)
+    legacy_dirs = [
+        Path(str(path))
+        for path in (request.get("legacySessionDirs") or [])
+        if str(path).strip()
+    ]
+    prepare_email_session(session_dir, legacy_dirs)
     _clear_otp(session_dir)
-    storage_state_path = session_dir / "storage_state.json"
-    fingerprint_path = session_dir / "fingerprint.json"
+    storage_state_path = session_storage_state_path(session_dir)
     proxy_server = (request.get("proxyServer") or "").strip() or None
     allow_login = bool(request.get("allowLogin", True))
     timezone = (request.get("timezone") or "").strip() or None
@@ -537,7 +519,7 @@ async def run(request: dict[str, Any]) -> None:
                 "loggedIn": False,
                 "error": (
                     "Target cookies did not include cancel reasons. Close the open "
-                    "session for this account, then click Refresh so it can sign in."
+                    "session for this email, then click Refresh so it can sign in."
                 ),
                 "orders": results,
             }
@@ -550,32 +532,25 @@ async def run(request: dict[str, Any]) -> None:
         _fail("Camoufox is not installed. Run: pip install camoufox[geoip] && python -m camoufox fetch")
 
     _status("Opening Camoufox to sign in to Target")
-    fingerprint = load_fingerprint(fingerprint_path)
-    kwargs = build_camoufox_kwargs(
+    launch = prepare_camoufox_launch(
+        session_dir=session_dir,
         proxy_server=proxy_server,
         locale=locale,
         timezone=timezone,
-        storage_state_path=storage_state_path,
-        fingerprint=fingerprint,
-        geoip=bool(proxy_server),
     )
-    cm = AsyncCamoufox(**kwargs)
-    browser = await cm.__aenter__()
-    context = await _create_session_context(browser, storage_state_path)
-    page = context.pages[0] if context.pages else await context.new_page()
+    cm = AsyncCamoufox(**launch["kwargs"])
+    context = await cm.__aenter__()
     shutdown_done = False
     try:
-        generated = getattr(browser, "fingerprint", None) or kwargs.get("fingerprint")
-        if generated and not fingerprint_path.exists():
-            save_fingerprint(fingerprint_path, generated)
-
+        await import_storage_state_once(context, session_dir)
+        page = context.pages[0] if context.pages else await context.new_page()
         await _login_with_otp(page, context, email, session_dir)
         used_login = True
         await context.storage_state(path=str(storage_state_path))
         logged_in_results = await fetch_orders_in_browser(context, order_ids)
         results = _merge_results(results, logged_in_results, order_ids)
         await context.storage_state(path=str(storage_state_path))
-        await _shutdown_camoufox(cm, browser, context)
+        await shutdown_camoufox(cm, context)
         shutdown_done = True
     finally:
         _clear_otp(session_dir)
@@ -583,7 +558,7 @@ async def run(request: dict[str, Any]) -> None:
             with suppress(Exception):
                 await context.storage_state(path=str(storage_state_path))
             with suppress(Exception):
-                await _shutdown_camoufox(cm, browser, context)
+                await shutdown_camoufox(cm, context)
 
     missing = [order_id for order_id in order_ids if not _item_reason(_index_results(results).get(order_id))]
     _emit(

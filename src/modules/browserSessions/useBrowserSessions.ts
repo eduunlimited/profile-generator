@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { Credential, ProfileSummary } from "../../lib/types";
+import { adoptEmailProxyAssignments, emailSessionKey, type EmailSessionGroup } from "./accountSessions";
 import { isTauriRuntime } from "../../lib/env";
 import { getPythonPath, savePythonPath } from "../../lib/browserStorage";
 import { initLocalDataStore } from "../../lib/localDataStore";
@@ -174,8 +175,9 @@ export function useBrowserSessions() {
   }, []);
 
   const syncAssignments = useCallback(
-    async (accountIds: string[]) => {
-      const nextAssignments = ensureProxyAssignments(accountIds, proxies, proxyAssignments);
+    async (sessionKeys: string[], credentials: Credential[]) => {
+      const adopted = adoptEmailProxyAssignments(credentials, proxyAssignments);
+      const nextAssignments = ensureProxyAssignments(sessionKeys, proxies, adopted);
       const changed =
         Object.keys(nextAssignments).length !== Object.keys(proxyAssignments).length ||
         Object.entries(nextAssignments).some(([accountId, proxyId]) => proxyAssignments[accountId] !== proxyId);
@@ -230,13 +232,16 @@ export function useBrowserSessions() {
     async (
       credential: Credential,
       profiles: ProfileSummary[],
+      group: EmailSessionGroup,
     ): Promise<BrowserSessionLaunchResult> => {
       await persistPythonPath();
+      const adopted = adoptEmailProxyAssignments(group.credentials, proxyAssignments);
       const { result, proxyAssignments: nextAssignments } = await openBrowserSession({
         credential,
+        emailCredentials: group.credentials,
         profiles,
         proxies,
-        proxyAssignments,
+        proxyAssignments: adopted,
         pythonPath: pythonPath.trim() || undefined,
       });
 
@@ -250,7 +255,7 @@ export function useBrowserSessions() {
         await persistAssignments(nextAssignments);
       }
 
-      setRunningAccountIds((current) => new Set(current).add(credential.id));
+      setRunningAccountIds((current) => new Set(current).add(emailSessionKey(credential)));
       void refreshRunningSessions();
 
       return result;

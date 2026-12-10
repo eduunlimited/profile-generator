@@ -3,7 +3,12 @@ import { formatInvokeError } from "../../lib/formatInvokeError";
 import type { Credential, ProfileSummary } from "../../lib/types";
 import { useResizableTableColumns } from "../../hooks/useResizableTableColumns";
 import { ResizableTh, TableColGroup } from "../../components/ResizableTable";
-import { formatLinkedProfilesForAccount } from "./accountSessions";
+import {
+  emailSessionIsRunning,
+  formatLinkedProfilesForCredentials,
+  groupCredentialsByEmail,
+  type EmailSessionGroup,
+} from "./accountSessions";
 import { formatProxyLabel } from "./proxyPool";
 import { ProxyPoolModal } from "./ProxyPoolModal";
 import { useBrowserSessions } from "./useBrowserSessions";
@@ -13,7 +18,7 @@ interface BrowserSessionsPanelProps {
   profiles: ProfileSummary[];
 }
 
-const SESSION_TABLE_COLUMNS = ["site", "username", "profile", "proxy", "session"] as const;
+const SESSION_TABLE_COLUMNS = ["email", "sites", "profile", "proxy", "session"] as const;
 
 function ProxyRefreshIcon() {
   return (
@@ -46,7 +51,7 @@ export function BrowserSessionsPanel({ credentials, profiles }: BrowserSessionsP
     getAssignedProxy,
     refreshProxyForAccount,
     openSessionForAccount,
-    isAccountSessionRunning,
+    runningAccountIds,
     enabledProxyCount,
     loading,
     pythonPath,
@@ -69,56 +74,54 @@ export function BrowserSessionsPanel({ credentials, profiles }: BrowserSessionsP
   const [proxyModalOpen, setProxyModalOpen] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
 
-  const accountIds = useMemo(() => credentials.map((credential) => credential.id), [credentials]);
+  const sessionGroups = useMemo(() => groupCredentialsByEmail(credentials), [credentials]);
+  const sessionKeys = useMemo(() => sessionGroups.map((group) => group.sessionKey), [sessionGroups]);
 
   useEffect(() => {
-    if (loading || accountIds.length === 0) {
+    if (loading || sessionKeys.length === 0) {
       return;
     }
-    void syncAssignments(accountIds);
-  }, [accountIds, loading, proxies, syncAssignments]);
+    void syncAssignments(sessionKeys, credentials);
+  }, [credentials, loading, proxies, sessionKeys, syncAssignments]);
 
-  const filteredCredentials = useMemo(() => {
+  const filteredGroups = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) {
-      return credentials;
+      return sessionGroups;
     }
-    return credentials.filter((credential) => {
-      const linked = formatLinkedProfilesForAccount(credential, profiles);
-      return [credential.site, credential.username, linked, credential.notes]
-        .filter(Boolean)
-        .some((value) => value.toLowerCase().includes(needle));
+    return sessionGroups.filter((group) => {
+      const linked = formatLinkedProfilesForCredentials(group.credentials, profiles);
+      const sites = group.credentials.map((credential) => credential.site).join(" ");
+      return [group.email, sites, linked].some((value) => value.toLowerCase().includes(needle));
     });
-  }, [credentials, profiles, query]);
+  }, [profiles, query, sessionGroups]);
 
   const sessionTableColumns = useResizableTableColumns({
     columnIds: SESSION_TABLE_COLUMNS,
-    storageKey: "browser-sessions",
-    fitKey: filteredCredentials
-      .map((credential) =>
+    storageKey: "browser-sessions-email",
+    fitKey: filteredGroups
+      .map((group) =>
         [
-          credential.id,
-          credential.site,
-          credential.username,
-          formatLinkedProfilesForAccount(credential, profiles),
+          group.sessionKey,
+          group.email,
+          group.credentials.map((credential) => credential.site).join(","),
+          formatLinkedProfilesForCredentials(group.credentials, profiles),
           (() => {
-            const proxy = getAssignedProxy(credential.id);
+            const proxy = getAssignedProxy(group.sessionKey);
             return proxy ? formatProxyLabel(proxy) : "";
           })(),
-          isAccountSessionRunning(credential.id) ? "running" : "",
+          emailSessionIsRunning(group, runningAccountIds) ? "running" : "",
         ].join("\t"),
       )
       .join("\n"),
   });
 
-  const handleRefreshProxy = async (credential: Credential) => {
-    setRefreshingId(credential.id);
+  const handleRefreshProxy = async (sessionKey: string, email: string) => {
+    setRefreshingId(sessionKey);
     setStatus(null);
     try {
-      const proxy = await refreshProxyForAccount(credential.id);
-      setStatus(
-        `Reassigned ${credential.site} / ${credential.username} to ${formatProxyLabel(proxy)}.`,
-      );
+      const proxy = await refreshProxyForAccount(sessionKey);
+      setStatus(`Reassigned ${email} to ${formatProxyLabel(proxy)}.`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Could not reassign proxy.");
     } finally {
@@ -139,7 +142,7 @@ export function BrowserSessionsPanel({ credentials, profiles }: BrowserSessionsP
     }
   };
 
-  const handleOpenSession = async (credential: Credential) => {
+  const handleOpenSession = async (credential: Credential, group: EmailSessionGroup) => {
     if (enabledProxyCount === 0) {
       setStatus("Add at least one enabled proxy before opening a session.");
       return;
@@ -148,10 +151,10 @@ export function BrowserSessionsPanel({ credentials, profiles }: BrowserSessionsP
     setLaunchingId(credential.id);
     setStatus(null);
     try {
-      const result = await openSessionForAccount(credential, profiles);
+      const result = await openSessionForAccount(credential, profiles, group);
       const proxyHint = result.proxyLabel ? ` via ${result.proxyLabel}` : "";
       setStatus(
-        `Browser opened for ${credential.site} / ${credential.username}${proxyHint}. Close the Camoufox window with X when done — cookies save automatically.`,
+        `Opened ${credential.site} for ${group.email}${proxyHint}. Target and Walmart for this email share one device and one cookie jar. Close the window with X to save cookies.`,
       );
     } catch (error) {
       setStatus(formatInvokeError(error, "Could not open browser session."));
@@ -176,10 +179,9 @@ export function BrowserSessionsPanel({ credentials, profiles }: BrowserSessionsP
           <div>
             <h2>Browser sessions</h2>
             <p className="muted">
-              Opens a headed Camoufox anti-detect browser per account (site + username +
-              password). Each account gets a unique proxy when possible, a stable BrowserForge
-              fingerprint, and cookies persisted in <code>storage_state.json</code>. If you used
-              the old Chrome sessions, sign in once again after switching to Camoufox.
+              One Camoufox profile per email. Target and Walmart for that login share the proxy,
+              the device fingerprint, and the cookies. Closing the window saves cookies, and the
+              next open loads that same profile.
             </p>
           </div>
         </div>
@@ -258,10 +260,10 @@ export function BrowserSessionsPanel({ credentials, profiles }: BrowserSessionsP
 
         <section className="browser-sessions-profiles">
           <div className="browser-sessions-profiles-header">
-            <h3>Account sessions</h3>
+            <h3>Email sessions</h3>
             <input
               className="table-search"
-              placeholder="Search accounts"
+              placeholder="Search emails"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
@@ -282,11 +284,11 @@ export function BrowserSessionsPanel({ credentials, profiles }: BrowserSessionsP
                 <TableColGroup columns={sessionTableColumns} />
                 <thead>
                   <tr>
-                    <ResizableTh columns={sessionTableColumns} id="site">
-                      Site
+                    <ResizableTh columns={sessionTableColumns} id="email">
+                      Email
                     </ResizableTh>
-                    <ResizableTh columns={sessionTableColumns} id="username">
-                      Username
+                    <ResizableTh columns={sessionTableColumns} id="sites">
+                      Sites
                     </ResizableTh>
                     <ResizableTh columns={sessionTableColumns} id="profile">
                       Linked profile
@@ -300,27 +302,27 @@ export function BrowserSessionsPanel({ credentials, profiles }: BrowserSessionsP
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredCredentials.length === 0 ? (
+                  {filteredGroups.length === 0 ? (
                     <tr>
                       <td colSpan={SESSION_TABLE_COLUMNS.length} className="table-empty">
                         {credentials.length === 0
                           ? "No accounts yet. Add accounts on the Accounts tab."
-                          : "No accounts match your search."}
+                          : "No emails match your search."}
                       </td>
                     </tr>
                   ) : (
-                    filteredCredentials.map((credential) => {
-                      const proxy = getAssignedProxy(credential.id);
-                      const linkedProfile = formatLinkedProfilesForAccount(credential, profiles);
-                      const isRunning = isAccountSessionRunning(credential.id);
-                      const isStarting = launchingId === credential.id;
+                    filteredGroups.map((group) => {
+                      const proxy = getAssignedProxy(group.sessionKey);
+                      const linkedProfile = formatLinkedProfilesForCredentials(group.credentials, profiles);
+                      const isRunning = emailSessionIsRunning(group, runningAccountIds);
+                      const sites = group.credentials.map((credential) => credential.site).filter(Boolean).join(", ");
                       return (
                         <tr
-                          key={credential.id}
+                          key={group.sessionKey}
                           className={isRunning ? "browser-session-row-running" : undefined}
                         >
-                          <td>{credential.site || "—"}</td>
-                          <td className="col-email">{credential.username || "—"}</td>
+                          <td className="col-email">{group.email || "—"}</td>
+                          <td>{sites || "—"}</td>
                           <td className="col-profile" title={linkedProfile}>
                             {linkedProfile}
                           </td>
@@ -333,13 +335,13 @@ export function BrowserSessionsPanel({ credentials, profiles }: BrowserSessionsP
                                 type="button"
                                 className="proxy-refresh-btn"
                                 title="Reassign to an unused proxy"
-                                aria-label={`Reassign proxy for ${credential.username}`}
+                                aria-label={`Reassign proxy for ${group.email}`}
                                 disabled={
                                   busy ||
                                   enabledProxyCount === 0 ||
-                                  refreshingId === credential.id
+                                  refreshingId === group.sessionKey
                                 }
-                                onClick={() => void handleRefreshProxy(credential)}
+                                onClick={() => void handleRefreshProxy(group.sessionKey, group.email)}
                               >
                                 <ProxyRefreshIcon />
                               </button>
@@ -350,26 +352,33 @@ export function BrowserSessionsPanel({ credentials, profiles }: BrowserSessionsP
                               {isRunning ? (
                                 <span className="browser-session-status running">Running</span>
                               ) : null}
-                              <button
-                                type="button"
-                                className="btn-secondary btn-compact"
-                                title={
-                                  enabledProxyCount === 0
-                                    ? "Add at least one enabled proxy first"
-                                    : isRunning
-                                      ? "Camoufox is open for this account"
-                                      : "Open Camoufox browser for this account"
-                                }
-                                disabled={
-                                  busy ||
-                                  enabledProxyCount === 0 ||
-                                  isStarting ||
-                                  isRunning
-                                }
-                                onClick={() => void handleOpenSession(credential)}
-                              >
-                                {isStarting ? "Starting…" : isRunning ? "Running" : "Open"}
-                              </button>
+                              {group.credentials.map((credential) => {
+                                const isStarting = launchingId === credential.id;
+                                const label = group.credentials.length > 1 ? credential.site || "Open" : "Open";
+                                return (
+                                  <button
+                                    key={credential.id}
+                                    type="button"
+                                    className="btn-secondary btn-compact"
+                                    title={
+                                      enabledProxyCount === 0
+                                        ? "Add at least one enabled proxy first"
+                                        : isRunning
+                                          ? "Camoufox is already open for this email"
+                                          : `Open ${credential.site || "this site"} with this email's saved browser`
+                                    }
+                                    disabled={
+                                      busy ||
+                                      enabledProxyCount === 0 ||
+                                      launchingId !== null ||
+                                      isRunning
+                                    }
+                                    onClick={() => void handleOpenSession(credential, group)}
+                                  >
+                                    {isStarting ? "Starting…" : label}
+                                  </button>
+                                );
+                              })}
                             </div>
                           </td>
                         </tr>

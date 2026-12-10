@@ -3,8 +3,11 @@ import { isTauriRuntime } from "../../lib/env";
 import { getPythonPath } from "../../lib/browserStorage";
 import type { Credential, ProfileSummary } from "../../lib/types";
 import {
-  buildAccountSessionContext,
   buildAccountSessionLabel,
+  emailSessionKey,
+  legacySessionsForEmail,
+  timezoneHintForCredentials,
+  type LegacyBrowserSessionRef,
 } from "./accountSessions";
 import { resolveTimezoneForAccount, summarizeCamoufoxSession } from "./fingerprint";
 import {
@@ -27,6 +30,7 @@ import type {
 
 export interface OpenBrowserSessionOptions {
   credential: Credential;
+  emailCredentials: Credential[];
   profiles: ProfileSummary[];
   proxies: ProxyEntry[];
   proxyAssignments: ProxyAssignments;
@@ -43,15 +47,22 @@ export function buildBrowserSessionLaunchRequest(
   options: OpenBrowserSessionOptions,
 ): BrowserSessionLaunchRequest {
   const { credential, proxies, profiles, proxyAssignments } = options;
-  const context = buildAccountSessionContext(credential, profiles);
-  const proxy = resolveProxyForAccount(proxies, credential.id, proxyAssignments);
+  const emailCredentials = options.emailCredentials.length > 0 ? options.emailCredentials : [credential];
+  const sessionKey = emailSessionKey(credential);
+  const proxy = resolveProxyForAccount(proxies, sessionKey, proxyAssignments);
+  const legacySessions: LegacyBrowserSessionRef[] = legacySessionsForEmail(emailCredentials);
 
   return {
     accountId: credential.id,
     accountLabel: buildAccountSessionLabel(credential),
+    sessionKey,
+    legacySessions,
     startUrl: options.startUrl ?? resolveAccountStartUrl(credential.site),
     proxyServer: proxy ? formatProxyServer(proxy) : undefined,
-    timezone: resolveTimezoneForAccount(credential.id, context.timezoneHint),
+    timezone: resolveTimezoneForAccount(
+      sessionKey,
+      timezoneHintForCredentials(emailCredentials, profiles),
+    ),
     locale: "en-US",
     pythonPath: options.pythonPath,
   };
@@ -110,7 +121,8 @@ export async function openBrowserSession(
   let lastError = "Proxy test failed.";
 
   for (let attempt = 1; attempt <= MAX_PROXY_ATTEMPTS; attempt += 1) {
-    const proxy = resolveProxyForAccount(options.proxies, options.credential.id, assignments);
+    const sessionKey = emailSessionKey(options.credential);
+    const proxy = resolveProxyForAccount(options.proxies, sessionKey, assignments);
     if (!proxy) {
       throw new Error("No enabled proxy available.");
     }
@@ -145,7 +157,7 @@ export async function openBrowserSession(
 
     const next = assignNextUntriedProxy(
       options.proxies,
-      options.credential.id,
+      sessionKey,
       assignments,
       triedProxyIds,
     );

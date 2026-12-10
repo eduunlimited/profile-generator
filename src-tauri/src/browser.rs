@@ -25,9 +25,20 @@ fn hidden_command(program: impl AsRef<OsStr>) -> Command {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LegacyBrowserSessionRef {
+    pub account_id: String,
+    pub account_label: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BrowserSessionLaunchRequest {
     pub account_id: String,
     pub account_label: String,
+    #[serde(default)]
+    pub session_key: Option<String>,
+    #[serde(default)]
+    pub legacy_sessions: Vec<LegacyBrowserSessionRef>,
     pub start_url: Option<String>,
     pub proxy_server: Option<String>,
     pub timezone: Option<String>,
@@ -40,6 +51,8 @@ pub struct BrowserSessionLaunchRequest {
 struct PythonLaunchPayload {
     account_id: String,
     session_dir: String,
+    #[serde(default)]
+    legacy_session_dirs: Vec<String>,
     proxy_server: Option<String>,
     start_url: Option<String>,
     timezone: Option<String>,
@@ -102,6 +115,10 @@ impl BrowserSessionRegistry {
 
     pub fn unregister(&self, account_id: &str) {
         self.0.lock().unwrap().remove(account_id);
+    }
+
+    pub fn contains(&self, account_id: &str) -> bool {
+        self.0.lock().unwrap().contains_key(account_id)
     }
 
     pub fn kill_all(&self) {
@@ -217,17 +234,74 @@ fn sanitize_session_segment(value: &str) -> String {
         .collect()
 }
 
-fn session_dir(app: &AppHandle, account_id: &str, account_label: &str) -> Result<PathBuf, String> {
+fn browser_sessions_root(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
+        .map(|dir| dir.join("browser-sessions"))
         .map_err(|error| error.to_string())
-        .map(|dir| {
-            dir.join("browser-sessions").join(format!(
-                "{}_{}",
-                sanitize_session_segment(account_id),
-                sanitize_session_segment(account_label)
-            ))
-        })
+}
+
+fn session_dir(app: &AppHandle, account_id: &str, account_label: &str) -> Result<PathBuf, String> {
+    Ok(browser_sessions_root(app)?.join(format!(
+        "{}_{}",
+        sanitize_session_segment(account_id),
+        sanitize_session_segment(account_label)
+    )))
+}
+
+fn email_session_dir(app: &AppHandle, session_key: &str) -> Result<PathBuf, String> {
+    let key = session_key.trim().to_lowercase();
+    if key.is_empty() {
+        return Err("sessionKey is empty.".to_string());
+    }
+    Ok(browser_sessions_root(app)?.join(format!("email_{}", sanitize_session_segment(&key))))
+}
+
+fn resolve_session_dir(
+    app: &AppHandle,
+    account_id: &str,
+    account_label: &str,
+    session_key: Option<&str>,
+) -> Result<PathBuf, String> {
+    if let Some(key) = session_key.map(str::trim).filter(|value| !value.is_empty()) {
+        return email_session_dir(app, key);
+    }
+    session_dir(app, account_id, account_label)
+}
+
+fn registry_session_id(account_id: &str, session_key: Option<&str>) -> String {
+    session_key
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_lowercase())
+        .unwrap_or_else(|| account_id.to_string())
+}
+
+fn legacy_session_dirs(
+    app: &AppHandle,
+    refs: &[LegacyBrowserSessionRef],
+    current: &Path,
+) -> Vec<String> {
+    let mut dirs = Vec::new();
+    for item in refs {
+        let Ok(dir) = session_dir(app, &item.account_id, &item.account_label) else {
+            continue;
+        };
+        if dir == current || !dir.is_dir() {
+            continue;
+        }
+        let has_state = dir.join("storage_state.json").is_file()
+            || dir.join("camoufox_config.json").is_file()
+            || dir.join("fingerprint.json").is_file();
+        if has_state {
+            dirs.push(dir.display().to_string());
+        }
+    }
+    dirs
+}
+
+fn session_already_open(app: &AppHandle, registry: &BrowserSessionRegistry, session_id: &str) -> bool {
+    registry.contains(session_id) || running_ids_from_markers(app).contains(session_id)
 }
 
 #[derive(Debug, Serialize)]
@@ -715,8 +789,29 @@ pub fn launch_browser_session(
     registry: &BrowserSessionRegistry,
     request: BrowserSessionLaunchRequest,
 ) -> Result<BrowserSessionLaunchResult, String> {
-    let session_dir = session_dir(app, &request.account_id, &request.account_label)?;
+    let session_id = registry_session_id(&request.account_id, request.session_key.as_deref());
+    if session_already_open(app, registry, &session_id) {
+        return Err(
+            "A browser session is already open for this email. Close that window first.".to_string(),
+        );
+    }
+    for legacy in &request.legacy_sessions {
+        if session_already_open(app, registry, &legacy.account_id) {
+            return Err(
+                "Close the existing browser window for this email before opening the shared session."
+                    .to_string(),
+            );
+        }
+    }
+
+    let session_dir = resolve_session_dir(
+        app,
+        &request.account_id,
+        &request.account_label,
+        request.session_key.as_deref(),
+    )?;
     fs::create_dir_all(&session_dir).map_err(|error| error.to_string())?;
+    let legacy_dirs = legacy_session_dirs(app, &request.legacy_sessions, &session_dir);
 
     let python = resolve_python_executable(app, request.python_path.as_deref());
     let script = launcher_script_path(app);
@@ -728,8 +823,9 @@ pub fn launch_browser_session(
     }
 
     let payload = PythonLaunchPayload {
-        account_id: request.account_id.clone(),
+        account_id: session_id.clone(),
         session_dir: session_dir.display().to_string(),
+        legacy_session_dirs: legacy_dirs,
         proxy_server: request.proxy_server.clone(),
         start_url: request.start_url.clone(),
         timezone: request.timezone.clone(),
@@ -778,13 +874,8 @@ pub fn launch_browser_session(
             return launch_result_from_response(parsed, &request, &session_dir);
         }
         if parsed.started.unwrap_or(false) {
-            registry.register(request.account_id.clone(), child.id());
-            watch_browser_session(
-                app.clone(),
-                registry.clone(),
-                request.account_id.clone(),
-                child,
-            );
+            registry.register(session_id.clone(), child.id());
+            watch_browser_session(app.clone(), registry.clone(), session_id, child);
             return launch_result_from_response(parsed, &request, &session_dir);
         }
         let _ = child.kill();
@@ -806,6 +897,10 @@ pub fn launch_browser_session(
 pub struct TargetCancelFetchRequest {
     pub account_id: String,
     pub account_label: String,
+    #[serde(default)]
+    pub session_key: Option<String>,
+    #[serde(default)]
+    pub legacy_sessions: Vec<LegacyBrowserSessionRef>,
     pub email: String,
     pub order_ids: Vec<String>,
     pub proxy_server: Option<String>,
@@ -851,6 +946,8 @@ pub struct TargetCancelProgress {
 struct PythonCancelPayload {
     email: String,
     session_dir: String,
+    #[serde(default)]
+    legacy_session_dirs: Vec<String>,
     order_ids: Vec<String>,
     proxy_server: Option<String>,
     timezone: Option<String>,
@@ -919,12 +1016,13 @@ pub fn submit_target_cancel_otp(
     account_id: String,
     account_label: String,
     code: String,
+    session_key: Option<String>,
 ) -> Result<(), String> {
     let trimmed = code.trim();
     if trimmed.is_empty() {
         return Err("Sign-in code is empty.".to_string());
     }
-    let dir = session_dir(app, &account_id, &account_label)?;
+    let dir = resolve_session_dir(app, &account_id, &account_label, session_key.as_deref())?;
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     fs::write(dir.join("otp-code.txt"), trimmed).map_err(|error| error.to_string())
 }
@@ -933,8 +1031,14 @@ pub fn fetch_target_cancel_reasons(
     app: &AppHandle,
     request: TargetCancelFetchRequest,
 ) -> Result<TargetCancelFetchResult, String> {
-    let session_dir = session_dir(app, &request.account_id, &request.account_label)?;
+    let session_dir = resolve_session_dir(
+        app,
+        &request.account_id,
+        &request.account_label,
+        request.session_key.as_deref(),
+    )?;
     fs::create_dir_all(&session_dir).map_err(|error| error.to_string())?;
+    let legacy_dirs = legacy_session_dirs(app, &request.legacy_sessions, &session_dir);
 
     let python = resolve_python_executable(app, request.python_path.as_deref());
     let script = cancel_script_path(app);
@@ -958,6 +1062,7 @@ pub fn fetch_target_cancel_reasons(
     let payload = PythonCancelPayload {
         email: request.email.clone(),
         session_dir: session_dir.display().to_string(),
+        legacy_session_dirs: legacy_dirs,
         order_ids,
         proxy_server: request.proxy_server.clone(),
         timezone: request.timezone.clone(),

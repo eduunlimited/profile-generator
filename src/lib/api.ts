@@ -303,6 +303,14 @@ export async function reorderProfileCategories(orderedIds: string[]) {
   return browserStorage.reorderProfileCategories(orderedIds);
 }
 
+export async function listEntries() {
+  return browserStorage.listEntries();
+}
+
+export async function saveEntries(entries: import("./types").AutomationEntry[]) {
+  return browserStorage.saveEntries(entries);
+}
+
 export async function listProxies() {
   return browserStorage.listProxies();
 }

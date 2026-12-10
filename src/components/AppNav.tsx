@@ -5,6 +5,7 @@ import { EpgsAppIcon } from "./EpgsBrand";
 const NAV_ITEMS: { id: AppTab; label: string; icon: string }[] = [
   { id: "profiles", label: "Profiles", icon: "◫" },
   { id: "sessions", label: "Sessions", icon: "🌐" },
+  { id: "entries", label: "Entries", icon: "▶" },
   { id: "cards", label: "Cards", icon: "💳" },
   { id: "emails", label: "Emails", icon: "@" },
   { id: "credentials", label: "Accounts", icon: "🔑" },

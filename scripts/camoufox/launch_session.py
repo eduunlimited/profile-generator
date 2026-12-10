@@ -28,13 +28,13 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from camoufox_factory import (
-    build_camoufox_kwargs,
-    load_fingerprint,
+    import_storage_state_once,
     mask_proxy,
-    save_fingerprint,
-    summarize_fingerprint,
+    prepare_camoufox_launch,
+    prepare_email_session,
+    shutdown_camoufox,
+    storage_state_path,
 )
-from playwright.async_api import PlaywrightContextManager
 
 
 def _mark_session_running(session_dir: Path, account_id: str) -> None:
@@ -77,24 +77,16 @@ def _friendly_error(exc: BaseException) -> str:
     return f"Camoufox launch failed ({name})."
 
 
-async def _create_session_context(browser: Any, storage_state_path: Path) -> Any:
-    for existing in list(browser.contexts):
-        with suppress(Exception):
-            await existing.close()
-
-    if storage_state_path.exists():
-        return await browser.new_context(storage_state=str(storage_state_path))
-
-    return await browser.new_context()
-
-
-async def _wait_for_user_close(browser: Any, context: Any) -> None:
+async def _wait_for_user_close(context: Any, keep_page: Any) -> None:
     closed = asyncio.Event()
 
     def mark_closed(*_args: Any) -> None:
         closed.set()
 
-    browser.on("disconnected", mark_closed)
+    browser = getattr(context, "browser", None)
+    if browser is not None:
+        browser.on("disconnected", mark_closed)
+    context.on("close", mark_closed)
 
     async def close_blank_page(page: Any) -> None:
         for _ in range(8):
@@ -109,9 +101,14 @@ async def _wait_for_user_close(browser: Any, context: Any) -> None:
                     return
             await asyncio.sleep(0.05)
 
-    context.on("page", lambda page: asyncio.create_task(close_blank_page(page)))
+    def on_page(page: Any) -> None:
+        if page == keep_page:
+            return
+        asyncio.create_task(close_blank_page(page))
 
-    while browser.is_connected() and not closed.is_set():
+    context.on("page", on_page)
+
+    while not closed.is_set():
         open_pages = [page for page in context.pages if not page.is_closed()]
         if not open_pages:
             return
@@ -120,17 +117,6 @@ async def _wait_for_user_close(browser: Any, context: Any) -> None:
             return
         except asyncio.TimeoutError:
             continue
-
-
-async def _shutdown_camoufox(cm: Any, browser: Any, context: Any) -> None:
-    with suppress(Exception):
-        await context.close()
-    with suppress(Exception):
-        if browser.is_connected():
-            await browser.close()
-    cm.browser = None
-    with suppress(Exception):
-        await PlaywrightContextManager.__aexit__(cm, None, None, None)
 
 
 async def _load_start_url(page: Any, start_url: str) -> None:
@@ -155,60 +141,56 @@ async def run_session(request: dict[str, Any]) -> dict[str, Any]:
     if not account_id or not session_dir:
         _fail("accountId and sessionDir are required.")
 
-    session_dir.mkdir(parents=True, exist_ok=True)
-    fingerprint_path = session_dir / "fingerprint.json"
-    storage_state_path = session_dir / "storage_state.json"
+    legacy_dirs = [
+        Path(str(path))
+        for path in (request.get("legacySessionDirs") or [])
+        if str(path).strip()
+    ]
+    prepare_email_session(session_dir, legacy_dirs)
+    saved_storage = storage_state_path(session_dir)
+    fingerprint_path = session_dir / "camoufox_config.json"
 
     proxy_server = (request.get("proxyServer") or "").strip() or None
     start_url = (request.get("startUrl") or "").strip() or "about:blank"
     timezone = (request.get("timezone") or "").strip() or None
     locale = (request.get("locale") or "en-US").strip() or "en-US"
 
-    fingerprint = load_fingerprint(fingerprint_path)
-    kwargs = build_camoufox_kwargs(
+    launch = prepare_camoufox_launch(
+        session_dir=session_dir,
         proxy_server=proxy_server,
         locale=locale,
         timezone=timezone,
-        storage_state_path=storage_state_path,
-        fingerprint=fingerprint,
-        geoip=bool(proxy_server),
     )
+    fingerprint_summary = str(launch["fingerprintSummary"])
 
-    cm = AsyncCamoufox(**kwargs)
-    browser = await cm.__aenter__()
-    saved_fingerprint = fingerprint
+    cm = AsyncCamoufox(**launch["kwargs"])
+    context = await cm.__aenter__()
     cookies_persisted = False
     load_task: asyncio.Task[None] | None = None
     shutdown_done = False
 
+    _emit(
+        {
+            "ok": True,
+            "started": True,
+            "sessionId": account_id,
+            "accountId": account_id,
+            "browserExecutable": "camoufox",
+            "sessionDataDir": str(session_dir),
+            "fingerprintPath": str(fingerprint_path),
+            "proxyLabel": mask_proxy(proxy_server) if proxy_server else None,
+            "fingerprintSummary": fingerprint_summary,
+            "startUrl": start_url if start_url != "about:blank" else request.get("startUrl"),
+            "cookiesPersisted": False,
+        }
+    )
+    _mark_session_running(session_dir, account_id)
+
     try:
-        context = await _create_session_context(browser, storage_state_path)
+        await import_storage_state_once(context, session_dir)
         page = context.pages[0] if context.pages else await context.new_page()
-
-        generated = getattr(browser, "fingerprint", None) or kwargs.get("fingerprint")
-        if generated and not fingerprint_path.exists():
-            save_fingerprint(fingerprint_path, generated)
-            saved_fingerprint = generated
-
-        _emit(
-            {
-                "ok": True,
-                "started": True,
-                "sessionId": account_id,
-                "accountId": account_id,
-                "browserExecutable": "camoufox",
-                "sessionDataDir": str(session_dir),
-                "fingerprintPath": str(fingerprint_path),
-                "proxyLabel": mask_proxy(proxy_server) if proxy_server else None,
-                "fingerprintSummary": summarize_fingerprint(saved_fingerprint, timezone),
-                "startUrl": start_url if start_url != "about:blank" else request.get("startUrl"),
-                "cookiesPersisted": False,
-            }
-        )
-        _mark_session_running(session_dir, account_id)
-
         load_task = asyncio.create_task(_load_start_url(page, start_url))
-        await _wait_for_user_close(browser, context)
+        await _wait_for_user_close(context, page)
 
         if load_task:
             load_task.cancel()
@@ -216,10 +198,10 @@ async def run_session(request: dict[str, Any]) -> dict[str, Any]:
                 await load_task
 
         with suppress(Exception):
-            await context.storage_state(path=str(storage_state_path))
-        cookies_persisted = storage_state_path.exists()
+            await context.storage_state(path=str(saved_storage))
+        cookies_persisted = saved_storage.exists()
 
-        await _shutdown_camoufox(cm, browser, context)
+        await shutdown_camoufox(cm, context)
         shutdown_done = True
     finally:
         _clear_session_running(session_dir)
@@ -229,7 +211,10 @@ async def run_session(request: dict[str, Any]) -> dict[str, Any]:
                 await load_task
         if not shutdown_done:
             with suppress(Exception):
-                await _shutdown_camoufox(cm, browser, context)
+                await context.storage_state(path=str(saved_storage))
+            cookies_persisted = saved_storage.exists()
+            with suppress(Exception):
+                await shutdown_camoufox(cm, context)
 
     return {
         "ok": True,
@@ -240,7 +225,7 @@ async def run_session(request: dict[str, Any]) -> dict[str, Any]:
         "sessionDataDir": str(session_dir),
         "fingerprintPath": str(fingerprint_path),
         "proxyLabel": mask_proxy(proxy_server) if proxy_server else None,
-        "fingerprintSummary": summarize_fingerprint(saved_fingerprint, timezone),
+        "fingerprintSummary": fingerprint_summary,
         "startUrl": start_url if start_url != "about:blank" else request.get("startUrl"),
         "cookiesPersisted": cookies_persisted,
     }

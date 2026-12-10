@@ -25,6 +25,7 @@ export const STORAGE_KEY_TO_FILE: Record<string, string> = {
   "profile-generator:proxy-pool": "proxy-pool.json",
   "profile-generator:proxy-groups": "proxy-groups.json",
   "profile-generator:proxy-assignments": "proxy-assignments.json",
+  "profile-generator:entries": "entries.json",
   "profile-generator:imap-settings": "imap-settings.json",
   "profile-generator:imap-mail": "imap-mail.json",
   "profile-generator:orders": "orders.json",

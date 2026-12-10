@@ -17,7 +17,13 @@ import { getPythonPath } from "../browserStorage";
 import { isTauriRuntime } from "../env";
 import { extractEmailCode, imapAccountToSettings, normalizeMailboxEmail } from "../imapInbox";
 import { credentialLoginEmail, normalizeEmailForMatch } from "../linkCredentialsByEmail";
-import { buildAccountSessionLabel } from "../../modules/browserSessions/accountSessions";
+import {
+  adoptEmailProxyAssignments,
+  buildAccountSessionLabel,
+  emailSessionKey,
+  groupCredentialsByEmail,
+  legacySessionsForEmail,
+} from "../../modules/browserSessions/accountSessions";
 import { resolveTimezoneForAccount } from "../../modules/browserSessions/fingerprint";
 import { listRunningBrowserSessions } from "../../modules/browserSessions/launchSession";
 import { formatProxyServer, resolveProxyForAccount } from "../../modules/browserSessions/proxyPool";
@@ -63,6 +69,8 @@ export interface TargetCancelFetchResult {
 export interface TargetCancelFetchRequest {
   accountId: string;
   accountLabel: string;
+  sessionKey?: string;
+  legacySessions?: { accountId: string; accountLabel: string }[];
   email: string;
   orderIds: string[];
   proxyServer?: string;
@@ -265,6 +273,7 @@ async function fetchAccountCancelReasons(
         await invoke("submit_target_cancel_otp", {
           accountId: request.accountId,
           accountLabel: request.accountLabel,
+          sessionKey: request.sessionKey,
           code,
         });
         onStatus?.("Submitting Target email code");
@@ -328,8 +337,11 @@ async function fetchTargetCancelReasonsLocked(
 
   const credentials = await listCredentials();
   const proxies = await listProxies();
-  const assignments = await listProxyAssignments();
+  const assignments = adoptEmailProxyAssignments(credentials, await listProxyAssignments());
   const running = new Set(await listRunningBrowserSessions());
+  const sessionsByEmail = new Map(
+    groupCredentialsByEmail(credentials).map((group) => [group.sessionKey, group]),
+  );
   const pythonPath = await getPythonPath();
 
   const grouped = new Map<string, ParsedOrder[]>();
@@ -375,8 +387,12 @@ async function fetchTargetCancelReasonsLocked(
       await sleep(wait);
     }
 
-    const proxy = resolveProxyForAccount(proxies, credential.id, assignments);
-    const sessionOpen = running.has(credential.id);
+    const sessionKey = emailSessionKey(credential);
+    const emailGroup = sessionsByEmail.get(sessionKey);
+    const proxy = resolveProxyForAccount(proxies, sessionKey, assignments);
+    const sessionOpen =
+      running.has(sessionKey) ||
+      (emailGroup?.credentials.some((item) => running.has(item.id)) ?? false);
     const allowLogin = (options.allowLogin ?? true) && !sessionOpen;
     onStatus?.(
       `Checking ${group.length} cancelled Target order(s) for ${email}${
@@ -390,10 +406,12 @@ async function fetchTargetCancelReasonsLocked(
         {
           accountId: credential.id,
           accountLabel: buildAccountSessionLabel(credential),
+          sessionKey,
+          legacySessions: legacySessionsForEmail(emailGroup?.credentials ?? [credential]),
           email: credentialLoginEmail(credential) || email,
           orderIds: groupIds,
           proxyServer: proxy ? formatProxyServer(proxy) : undefined,
-          timezone: resolveTimezoneForAccount(credential.id),
+          timezone: resolveTimezoneForAccount(sessionKey),
           locale: "en-US",
           pythonPath,
           allowLogin,

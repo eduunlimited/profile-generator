@@ -33,7 +33,10 @@ New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
 $ZipPath = Join-Path $TempDir "python-embed.zip"
 Write-Host "Downloading Python $PythonVersion embeddable..."
 Invoke-WebRequest -Uri $EmbeddableUrl -OutFile $ZipPath
-Expand-Archive -Path $ZipPath -DestinationPath $OutDir -Force
+# Expand-Archive -Force calls ZipFile.ExtractToDirectory with an overwrite flag.
+# The GitHub Windows runner's compression assembly only has the two-argument method.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $OutDir)
 
 # Enable site-packages in embeddable python
 $PthFile = Get-ChildItem -Path $OutDir -Filter "python*._pth" | Select-Object -First 1

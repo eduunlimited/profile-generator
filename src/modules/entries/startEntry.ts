@@ -1,6 +1,7 @@
 import { credentialLoginEmail, normalizeEmailForMatch } from "../../lib/linkCredentialsByEmail";
 import type { AutomationEntry, Credential, ImapAccount } from "../../lib/types";
 import { emailSessionKey, groupCredentialsByEmail, type EmailSessionGroup } from "../browserSessions/accountSessions";
+import { resolveAccountStartUrl } from "../browserSessions/proxyPool";
 
 export interface EntrySessionLaunch {
   credential: Credential;
@@ -12,6 +13,9 @@ export interface EntrySessionLaunch {
 }
 
 export function launchKindForEntry(entry: AutomationEntry): string | null {
+  if (entry.automationId === "open-browser") {
+    return "open-browser";
+  }
   if (entry.automationId === "sign-in" && entry.site.trim().toLowerCase() === "target") {
     return "target-sign-in";
   }
@@ -22,7 +26,10 @@ export function unsupportedEntryMessage(entry: AutomationEntry): string {
   if (entry.automationId === "sign-in") {
     return `Sign in for ${entry.site} is not set up yet.`;
   }
-  return "That automation is not set up yet.";
+  if (entry.automationId === "enter-draw") {
+    return "Enter Draw is not set up yet.";
+  }
+  return "That task is not set up yet.";
 }
 
 function emailFromLabel(label: string): string {
@@ -97,7 +104,8 @@ export function sessionLaunchForEntry(
     matches.find((credential) => credential.password.trim()) ??
     matches[0] ??
     syntheticCredential(entry, email);
-  if (!preferred.password.trim()) {
+  const signingIn = entry.automationId === "sign-in";
+  if (signingIn && !preferred.password.trim()) {
     throw new Error("That account has no password saved.");
   }
   const grouped = matches.length > 0 ? matches : [preferred];
@@ -105,13 +113,17 @@ export function sessionLaunchForEntry(
   if (!group) {
     throw new Error("Could not find the saved session for that email.");
   }
+  const startUrl = resolveAccountStartUrl(entry.site) ?? (signingIn ? "https://www.target.com/" : "");
+  if (!startUrl) {
+    throw new Error(`Open Browser does not have a page for ${entry.site}.`);
+  }
 
   return {
     credential: preferred,
     group,
     automation,
-    startUrl: "https://www.target.com/",
+    startUrl,
     loginEmail: email,
-    loginPassword: preferred.password,
+    loginPassword: signingIn ? preferred.password : "",
   };
 }

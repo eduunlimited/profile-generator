@@ -71,7 +71,7 @@ const TAB_CONTEXT: Record<AppTab, { title: string; hint: string }> = {
   performance: { title: "Order Performance", hint: "Last 5 orders · per email" },
   jigs: { title: "Jig Presets", hint: "Name · address · export rules" },
   sessions: { title: "Browser Sessions", hint: "Account pool · Camoufox · cookies" },
-  entries: { title: "Entries", hint: "Load accounts · assign automation · results" },
+  entries: { title: "Entries", hint: "Load accounts · choose a task · results" },
   settings: { title: "Settings", hint: "API keys · app settings" },
 };
 

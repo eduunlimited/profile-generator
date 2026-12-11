@@ -10,8 +10,18 @@ export interface EntryAutomation {
 export const ENTRY_AUTOMATIONS: EntryAutomation[] = [
   {
     id: "sign-in",
-    label: "Sign in",
+    label: "Sign In",
     detail: "Sign in with the saved email and password, skip a phone prompt, and confirm Target says Hi.",
+  },
+  {
+    id: "open-browser",
+    label: "Open Browser",
+    detail: "Open the account's saved Camoufox session and its cookies.",
+  },
+  {
+    id: "enter-draw",
+    label: "Enter Draw",
+    detail: "Not set up yet.",
   },
 ];
 

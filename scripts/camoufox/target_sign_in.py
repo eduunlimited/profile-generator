@@ -14,10 +14,10 @@ SIGN_IN_NAME = re.compile(r"sign\s*in\s+or\s+create\s+account", re.I)
 VERIFICATION_TEXT = re.compile(r"quick verification|press\s*&\s*hold", re.I)
 SERVER_ERROR_TEXT = re.compile(r"something went wrong on our end", re.I)
 PASSWORD_CHOICE = re.compile(
-    r"sign\s*in\s+with\s+password|use\s+password|password\s+instead",
+    r"sign\s*in\s+with\s+password|use\s+password|password\s+instead|enter\s+your\s+password",
     re.I,
 )
-SIGN_IN_BUTTON = re.compile(r"^\s*sign\s*in\s*$", re.I)
+SIGN_IN_BUTTON = re.compile(r"^\s*sign\s*in(\s+with\s+password)?\s*$", re.I)
 SKIP_BUTTON = re.compile(r"^\s*skip(\s+for now)?\s*$", re.I)
 PHONE_PROMPT = re.compile(r"add (your |a )?(mobile|phone)|mobile number|phone number", re.I)
 HI_GREETING = re.compile(r"hi,\s+\S+", re.I)

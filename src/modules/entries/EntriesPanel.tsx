@@ -146,7 +146,7 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
     columnIds: ENTRY_COLUMNS,
     lockedIds: ["select"],
     flexIds: ["account", "proxy"],
-    minWidths: { select: 44, actions: 72 },
+            minWidths: { select: 44, actions: 72, automation: 148 },
     maxWidths: { select: 44, actions: 96 },
     storageKey: "entries-proxy-text",
     fitKey: filtered
@@ -322,12 +322,13 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
             updatedAt: new Date().toISOString(),
             finishedAt: undefined,
           }));
+          const openingBrowser = launch.automation === "open-browser";
           const result = await sessions.openSessionForAccount(launch.credential, profiles, launch.group, {
             startUrl: launch.startUrl,
-            automation: launch.automation,
+            automation: openingBrowser ? undefined : launch.automation,
             entryId: entry.id,
-            loginEmail: launch.loginEmail,
-            loginPassword: launch.loginPassword,
+            loginEmail: openingBrowser ? undefined : launch.loginEmail,
+            loginPassword: openingBrowser ? undefined : launch.loginPassword,
             shouldStop: () => stopRequestedRef.current.has(entry.id),
             onProxyAttempt: async ({ attempt, maxAttempts, endpoint }) => {
               const message =
@@ -345,11 +346,16 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
             continue;
           }
           started += 1;
-          await patchEntry(entry.id, (current) =>
-            current.status === "queued"
-              ? { ...current, message: "Signing in with the password.", updatedAt: new Date().toISOString() }
-              : current,
-          );
+          if (openingBrowser) {
+            finishRunning(entry.id);
+            await patchEntry(entry.id, (current) => applyEntryResult(current, "success", "Opened the saved browser."));
+          } else {
+            await patchEntry(entry.id, (current) =>
+              current.status === "queued"
+                ? { ...current, message: "Signing in with the password.", updatedAt: new Date().toISOString() }
+                : current,
+            );
+          }
         } catch (error) {
           if (stopRequestedRef.current.has(entry.id)) {
             markStopped(entry.id);
@@ -369,6 +375,81 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const changeSelectedTasks = async (automationId: string) => {
+    if (!automationId) return;
+    const chosen = entriesRef.current.filter((entry) => selectedIds.includes(entry.id));
+    const openIds = new Set(
+      chosen.filter((entry) => runningIds.has(entry.id) || openSessions[entry.id]).map((entry) => entry.id),
+    );
+    const updating = new Set(chosen.filter((entry) => !openIds.has(entry.id)).map((entry) => entry.id));
+    if (updating.size === 0) {
+      setStatus(
+        openIds.size > 0
+          ? "Stop the selected entries before changing their task."
+          : "Select at least one entry.",
+      );
+      return;
+    }
+
+    const reserved = new Set(
+      entriesRef.current
+        .filter((entry) => !updating.has(entry.id) && entry.status === "queued")
+        .map((entry) => entryIdentity(entry)),
+    );
+    const now = new Date().toISOString();
+    let changed = 0;
+    let already = 0;
+    let clashes = 0;
+    const next = entriesRef.current.map((entry) => {
+      if (!updating.has(entry.id)) return entry;
+      if (entry.automationId === automationId) {
+        already += 1;
+        if (entry.status === "queued") reserved.add(entryIdentity(entry));
+        return entry;
+      }
+      const identity = entryIdentity({ ...entry, automationId });
+      if (reserved.has(identity)) {
+        clashes += 1;
+        return entry;
+      }
+      reserved.add(identity);
+      changed += 1;
+      return {
+        ...entry,
+        automationId,
+        status: "queued" as const,
+        message: "",
+        updatedAt: now,
+        finishedAt: undefined,
+      };
+    });
+
+    const label = automationLabel(automationId);
+    if (changed === 0) {
+      setStatus(
+        clashes > 0
+          ? "That account is already queued for this task."
+          : `Those entries are already set to ${label}.`,
+      );
+      return;
+    }
+
+    try {
+      await commitEntries(next);
+      const notes = [`Set ${changed} ${changed === 1 ? "entry" : "entries"} to ${label}.`];
+      if (openIds.size > 0) {
+        notes.push(
+          `${openIds.size} ${openIds.size === 1 ? "entry is" : "entries are"} still open, so ${openIds.size === 1 ? "it kept" : "they kept"} the current task.`,
+        );
+      }
+      if (clashes > 0) notes.push(`${clashes} ${clashes === 1 ? "was" : "were"} already queued for ${label}.`);
+      if (already > 0) notes.push(`${already} ${already === 1 ? "was" : "were"} already ${label}.`);
+      setStatus(notes.join(" "));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not change those tasks.");
     }
   };
 
@@ -512,7 +593,7 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
           <div>
             <h2>Entries</h2>
             <p className="muted">
-              Load a site and an account, then assign an automation. Start a row, the selected
+              Load a site and an account, then choose a task. Start a row, the selected
               rows, or every queued row. Stop closes that entry&apos;s browser.
             </p>
           </div>
@@ -571,9 +652,28 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
+              <select
+                className="entry-task-select"
+                aria-label="Set task for selected entries"
+                value=""
+                disabled={busy || selectedEntries.length === 0}
+                onChange={(event) => {
+                  const taskId = event.currentTarget.value;
+                  event.currentTarget.value = "";
+                  if (!taskId) return;
+                  void changeSelectedTasks(taskId);
+                }}
+              >
+                <option value="">Set task…</option>
+                {ENTRY_AUTOMATIONS.map((automation) => (
+                  <option key={automation.id} value={automation.id}>
+                    {automation.label}
+                  </option>
+                ))}
+              </select>
               <button
                 type="button"
-                className="btn-secondary btn-compact"
+                className="btn-primary btn-compact"
                 disabled={busy || selectedIds.length === 0}
                 onClick={() => void startEntries(entries.filter((entry) => selectedIds.includes(entry.id)))}
               >
@@ -636,7 +736,7 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                       Proxy
                     </ResizableTh>
                     <ResizableTh columns={tableColumns} id="automation">
-                      Automation
+                      Automation Task
                     </ResizableTh>
                     <ResizableTh columns={tableColumns} id="status">
                       Status
@@ -653,7 +753,7 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                         {loading
                           ? "Loading entries…"
                           : entries.length === 0
-                            ? "No entries yet. Load accounts and assign an automation."
+                            ? "No entries yet. Load accounts and choose a task."
                             : "No entries match this filter."}
                       </td>
                     </tr>
@@ -704,7 +804,7 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                         <td className="col-actions">
                           <button
                             type="button"
-                            className={`btn-secondary btn-compact${canStop ? " confirm-delete-btn" : ""}`}
+                            className={`btn-compact${canStop ? " btn-secondary confirm-delete-btn" : " btn-primary"}`}
                             disabled={!canStop && busy}
                             onClick={() => void (canStop ? stopEntry(entry) : startEntries([entry]))}
                           >
@@ -873,7 +973,7 @@ function LoadEntriesModal({ credentials, imapAccounts, entries, busy, onClose, o
       return;
     }
     if (!automationId) {
-      setError("Choose an automation.");
+      setError("Choose a task.");
       return;
     }
     if (selectedIds.length === 0) {
@@ -951,7 +1051,7 @@ function LoadEntriesModal({ credentials, imapAccounts, entries, busy, onClose, o
             </div>
           </Field>
           <Field
-            label="Automation"
+            label="Automation Task"
             hint={automationById(automationId)?.detail}
           >
             <select value={automationId} onChange={(event) => setAutomationId(event.target.value)}>

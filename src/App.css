@@ -3927,6 +3927,12 @@ textarea {
   font-size: 11px;
 }
 
+.entries-toolbar-actions .entry-task-select {
+  width: auto;
+  min-width: 132px;
+  font-size: 12px;
+}
+
 .entries-source-toggle {
   display: flex;
   gap: 8px;

@@ -228,6 +228,9 @@ export function resolveAccountStartUrl(site: string): string | undefined {
   if (normalized === "walmart") {
     return "https://www.walmart.com/";
   }
+  if (normalized === "pokemon center") {
+    return "https://www.pokemoncenter.com/";
+  }
   return undefined;
 }
 

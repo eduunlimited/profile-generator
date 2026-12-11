@@ -12,7 +12,7 @@ import { ConfirmDeleteModal } from "../../components/ConfirmDeleteModal";
 import { Field } from "../../components/ui";
 import { useBrowserSessions } from "../browserSessions/useBrowserSessions";
 import { proxyGroupLabel, sortProxyGroups } from "../browserSessions/proxyGroupUtils";
-import type { ProxyEntry } from "../browserSessions/types";
+import type { ProxyEntry, ProxyGroup } from "../browserSessions/types";
 import {
   ENTRY_AUTOMATIONS,
   applyEntryResult,
@@ -35,7 +35,7 @@ interface EntryAutomationEvent {
   message: string;
 }
 
-const ENTRY_COLUMNS = ["select", "site", "account", "proxy", "source", "automation", "result", "loaded", "actions"] as const;
+const ENTRY_COLUMNS = ["select", "site", "account", "proxy", "automation", "status", "actions"] as const;
 
 type StatusFilter = "all" | EntryStatus;
 
@@ -82,17 +82,6 @@ function proxyEndpoint(proxy: Pick<ProxyEntry, "host" | "port"> | null): string 
   return proxy ? `${proxy.host}:${proxy.port}` : "—";
 }
 
-function formatWhen(value: string): string {
-  const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed)) return "—";
-  return new Date(parsed).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
 export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
   const [entries, setEntries] = useState<AutomationEntry[]>([]);
   const [imapAccounts, setImapAccounts] = useState<ImapAccount[]>([]);
@@ -106,6 +95,7 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
   const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
   const [openSessions, setOpenSessions] = useState<Record<string, string>>({});
   const [removeOpen, setRemoveOpen] = useState(false);
+  const [proxyOpen, setProxyOpen] = useState(false);
   const entriesRef = useRef<AutomationEntry[]>([]);
   const runningSessionsRef = useRef<Record<string, string>>({});
   const stopRequestedRef = useRef<Set<string>>(new Set());
@@ -155,9 +145,10 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
   const tableColumns = useResizableTableColumns({
     columnIds: ENTRY_COLUMNS,
     lockedIds: ["select"],
-    minWidths: { select: 44 },
-    maxWidths: { select: 44 },
-    storageKey: "entries",
+    flexIds: ["account", "proxy"],
+    minWidths: { select: 44, actions: 72 },
+    maxWidths: { select: 44, actions: 96 },
+    storageKey: "entries-proxy-text",
     fitKey: filtered
       .map((entry) =>
         [entry.id, entry.site, entry.accountLabel, entry.accountSource, entry.automationId, entry.status].join("\t"),
@@ -364,20 +355,60 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
     }
   };
 
-  const changeEntryProxy = async (entry: AutomationEntry, groupId: string) => {
-    const sessionKey = sessionKeyForEntry(entry, credentials, imapAccounts);
-    if (!sessionKey) {
-      setStatus("That entry has no email, so a proxy cannot be assigned.");
+  const changeSelectedProxies = async (groupId: string) => {
+    const chosen = entriesRef.current.filter((entry) => selectedIds.includes(entry.id));
+    const keys: string[] = [];
+    const seen = new Set<string>();
+    let openSkipped = 0;
+    let missingEmail = 0;
+    for (const entry of chosen) {
+      const sessionKey = sessionKeyForEntry(entry, credentials, imapAccounts);
+      if (!sessionKey) {
+        missingEmail += 1;
+        continue;
+      }
+      if (runningIds.has(entry.id) || openSessions[entry.id]) {
+        openSkipped += 1;
+        continue;
+      }
+      if (seen.has(sessionKey)) continue;
+      seen.add(sessionKey);
+      keys.push(sessionKey);
+    }
+    if (keys.length === 0) {
+      setProxyOpen(false);
+      setStatus(
+        openSkipped > 0
+          ? "Stop the selected entries before changing their proxy."
+          : "The selected entries have no email, so a proxy cannot be assigned.",
+      );
       return;
     }
     setBusy(true);
     setStatus(null);
     try {
-      const proxy = await sessions.assignProxyGroup(sessionKey, groupId);
-      const groupName = proxyGroupLabel(proxyGroups, proxy.groupId);
-      setStatus(`Assigned ${entry.accountLabel} to ${proxy.host}:${proxy.port} from ${groupName}.`);
+      const result = await sessions.assignProxyGroupMany(keys, groupId);
+      const groupName = proxyGroupLabel(proxyGroups, groupId);
+      if (result.assigned.length === 0) {
+        setStatus(result.error ?? "Could not change those proxies.");
+        return;
+      }
+      const notes = [
+        `Assigned ${result.assigned.length} ${result.assigned.length === 1 ? "entry" : "entries"} to proxies from ${groupName}.`,
+      ];
+      if (openSkipped > 0) {
+        notes.push(
+          `${openSkipped} ${openSkipped === 1 ? "entry is" : "entries are"} still open, so ${openSkipped === 1 ? "it kept" : "they kept"} the current proxy.`,
+        );
+      }
+      if (missingEmail > 0) {
+        notes.push(`${missingEmail} ${missingEmail === 1 ? "entry has" : "entries have"} no email.`);
+      }
+      if (result.error) notes.push(result.error);
+      setStatus(notes.join(" "));
+      setProxyOpen(false);
     } catch (error) {
-      setStatus(formatInvokeError(error, "Could not change that proxy."));
+      setStatus(formatInvokeError(error, "Could not change those proxies."));
     } finally {
       setBusy(false);
     }
@@ -541,6 +572,14 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
               </button>
               <button
                 type="button"
+                className="btn-secondary btn-compact"
+                disabled={busy || selectedEntries.length === 0}
+                onClick={() => setProxyOpen(true)}
+              >
+                Change Proxy
+              </button>
+              <button
+                type="button"
                 className="btn-secondary btn-compact confirm-delete-btn"
                 disabled={busy || selectedEntries.length === 0}
                 onClick={() => setRemoveOpen(true)}
@@ -579,17 +618,11 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                     <ResizableTh columns={tableColumns} id="proxy">
                       Proxy
                     </ResizableTh>
-                    <ResizableTh columns={tableColumns} id="source">
-                      Source
-                    </ResizableTh>
                     <ResizableTh columns={tableColumns} id="automation">
                       Automation
                     </ResizableTh>
-                    <ResizableTh columns={tableColumns} id="result">
-                      Result
-                    </ResizableTh>
-                    <ResizableTh columns={tableColumns} id="loaded">
-                      Loaded
+                    <ResizableTh columns={tableColumns} id="status">
+                      Status
                     </ResizableTh>
                     <ResizableTh columns={tableColumns} id="actions" className="col-actions">
                       Actions
@@ -637,28 +670,10 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                                   {endpoint}
                                 </span>
                                 {groupName ? <span className="entry-proxy-group">{groupName}</span> : null}
-                                <select
-                                  aria-label={`Change proxy group for ${entry.accountLabel}`}
-                                  value=""
-                                  disabled={busy || canStop || !sessionKey}
-                                  onChange={(event) => {
-                                    const groupId = event.currentTarget.value;
-                                    if (!groupId) return;
-                                    void changeEntryProxy(entry, groupId);
-                                  }}
-                                >
-                                  <option value="">Change group…</option>
-                                  {proxyGroups.map((group) => (
-                                    <option key={group.id} value={group.id}>
-                                      {group.name}
-                                    </option>
-                                  ))}
-                                </select>
                               </div>
                             );
                           })()}
                         </td>
-                        <td>{sourceLabel(entry.accountSource)}</td>
                         <td title={automationById(entry.automationId)?.detail}>{automationLabel(entry.automationId)}</td>
                         <td>
                           <span
@@ -669,7 +684,6 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                           </span>
                           {entry.message ? <span className="entry-result-message">{entry.message}</span> : null}
                         </td>
-                        <td>{formatWhen(entry.createdAt)}</td>
                         <td className="col-actions">
                           <button
                             type="button"
@@ -707,6 +721,15 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
         onConfirm={() => void handleRemoveSelected()}
       />
 
+      <ChangeProxyModal
+        open={proxyOpen}
+        groups={proxyGroups}
+        count={selectedEntries.length}
+        busy={busy}
+        onClose={() => setProxyOpen(false)}
+        onConfirm={(groupId) => void changeSelectedProxies(groupId)}
+      />
+
       {loadOpen ? (
         <LoadEntriesModal
           credentials={credentials}
@@ -717,6 +740,70 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
           onLoad={(created, skipped) => void handleLoaded(created, skipped)}
         />
       ) : null}
+    </div>
+  );
+}
+
+interface ChangeProxyModalProps {
+  open: boolean;
+  groups: ProxyGroup[];
+  count: number;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: (groupId: string) => void;
+}
+
+function ChangeProxyModal({ open, groups, count, busy, onClose, onConfirm }: ChangeProxyModalProps) {
+  const [groupId, setGroupId] = useState(groups[0]?.id ?? "");
+
+  useEffect(() => {
+    if (open) setGroupId(groups[0]?.id ?? "");
+  }, [open, groups]);
+
+  if (!open) return null;
+
+  const noun = count === 1 ? "entry" : "entries";
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal-dialog modal-dialog-sm" onClick={(event) => event.stopPropagation()}>
+        <div className="modal-header">
+          <strong>Change proxy</strong>
+        </div>
+        <div className="modal-body">
+          <p className="confirm-delete-message">
+            Assign a proxy from one group to {count} selected {noun}. Each account gets its own unused proxy.
+            Entries with an open browser keep their current proxy.
+          </p>
+          <Field label="Proxy group">
+            <select
+              aria-label="Proxy group"
+              value={groupId}
+              disabled={busy || groups.length === 0}
+              onChange={(event) => setGroupId(event.target.value)}
+            >
+              {groups.map((group) => (
+                <option key={group.id} value={group.id}>
+                  {group.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="button-row compact">
+            <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={busy || !groupId}
+              onClick={() => onConfirm(groupId)}
+            >
+              Change proxy
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

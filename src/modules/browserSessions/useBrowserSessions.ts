@@ -222,6 +222,29 @@ export function useBrowserSessions() {
     [persistAssignments, proxies, proxyAssignments],
   );
 
+  const assignProxyGroupMany = useCallback(
+    async (accountIds: string[], groupId: string) => {
+      const unique = [...new Set(accountIds)];
+      let assignments = proxyAssignments;
+      const assigned: ProxyEntry[] = [];
+      let error: string | null = null;
+      for (const accountId of unique) {
+        const result = assignProxyFromGroup(proxies, accountId, assignments, groupId);
+        if (result.error || !result.proxy) {
+          error = result.error ?? "Could not assign a proxy from that group.";
+          continue;
+        }
+        assignments = result.assignments;
+        assigned.push(result.proxy);
+      }
+      if (assigned.length > 0) {
+        await persistAssignments(assignments);
+      }
+      return { assigned, error };
+    },
+    [persistAssignments, proxies, proxyAssignments],
+  );
+
   const refreshProxyForAccount = useCallback(
     async (accountId: string) => {
       const result = reassignProxyForAccount(proxies, accountId, proxyAssignments);
@@ -328,6 +351,7 @@ export function useBrowserSessions() {
     syncAssignments,
     getAssignedProxy,
     assignProxyGroup,
+    assignProxyGroupMany,
     refreshProxyForAccount,
     updatePythonPath,
     setPythonPathDraft,

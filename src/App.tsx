@@ -1034,7 +1034,7 @@ function AppContent() {
           ) : null}
 
           {activeTab === "entries" ? (
-            <EntriesPanel credentials={credentials} />
+            <EntriesPanel credentials={credentials} profiles={profiles} />
           ) : null}
 
 

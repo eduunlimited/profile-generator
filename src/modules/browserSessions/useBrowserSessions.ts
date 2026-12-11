@@ -162,17 +162,25 @@ export function useBrowserSessions() {
     [proxies, replaceProxies],
   );
 
-  const removeProxy = useCallback(
-    async (proxyId: string) => {
-      await replaceProxies(proxies.filter((proxy) => proxy.id !== proxyId));
-    },
-    [proxies, replaceProxies],
-  );
-
   const persistAssignments = useCallback(async (nextAssignments: ProxyAssignments) => {
     await replaceProxyAssignments(nextAssignments);
     setProxyAssignments(nextAssignments);
   }, []);
+
+  const removeProxies = useCallback(
+    async (proxyIds: string[]) => {
+      const drop = new Set(proxyIds);
+      if (drop.size === 0) return;
+      await replaceProxies(proxies.filter((proxy) => !drop.has(proxy.id)));
+      const nextAssignments = Object.fromEntries(
+        Object.entries(proxyAssignments).filter(([, proxyId]) => !drop.has(proxyId)),
+      );
+      if (Object.keys(nextAssignments).length !== Object.keys(proxyAssignments).length) {
+        await persistAssignments(nextAssignments);
+      }
+    },
+    [persistAssignments, proxies, proxyAssignments, replaceProxies],
+  );
 
   const syncAssignments = useCallback(
     async (sessionKeys: string[], credentials: Credential[]) => {
@@ -233,6 +241,7 @@ export function useBrowserSessions() {
       credential: Credential,
       profiles: ProfileSummary[],
       group: EmailSessionGroup,
+      extras?: { startUrl?: string; automation?: string; entryId?: string; loginEmail?: string },
     ): Promise<BrowserSessionLaunchResult> => {
       await persistPythonPath();
       const adopted = adoptEmailProxyAssignments(group.credentials, proxyAssignments);
@@ -243,6 +252,10 @@ export function useBrowserSessions() {
         proxies,
         proxyAssignments: adopted,
         pythonPath: pythonPath.trim() || undefined,
+        startUrl: extras?.startUrl,
+        automation: extras?.automation,
+        entryId: extras?.entryId,
+        loginEmail: extras?.loginEmail,
       });
 
       const assignmentsChanged =
@@ -283,7 +296,7 @@ export function useBrowserSessions() {
     removeProxyGroup,
     importProxiesToGroup,
     toggleProxy,
-    removeProxy,
+    removeProxies,
     syncAssignments,
     getAssignedProxy,
     refreshProxyForAccount,

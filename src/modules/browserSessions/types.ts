@@ -35,6 +35,9 @@ export interface BrowserSessionLaunchRequest {
   timezone?: string;
   locale?: string;
   pythonPath?: string;
+  automation?: string;
+  entryId?: string;
+  loginEmail?: string;
 }
 
 export interface BrowserSessionLaunchResult {

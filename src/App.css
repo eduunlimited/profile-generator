@@ -3874,8 +3874,15 @@ textarea {
 
 .entries-toolbar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+}
+
+.entries-panel .col-select {
+  width: 44px;
+  text-align: center;
 }
 
 .entries-source-toggle {
@@ -3954,6 +3961,12 @@ textarea {
   color: var(--danger);
   border-color: rgba(248, 113, 113, 0.45);
   background: rgba(248, 113, 113, 0.1);
+}
+
+.entry-result-running {
+  color: var(--cyan);
+  border-color: rgba(34, 211, 238, 0.45);
+  background: rgba(34, 211, 238, 0.1);
 }
 
 .entry-result-message {
@@ -4047,6 +4060,11 @@ textarea {
 .proxy-pool-detail h3 {
   margin: 0;
   font-size: 14px;
+}
+
+.proxy-pool-select-col {
+  width: 36px;
+  text-align: center;
 }
 
 .proxy-pool-user-cell {

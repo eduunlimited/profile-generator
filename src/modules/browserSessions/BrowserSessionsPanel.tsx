@@ -63,7 +63,7 @@ export function BrowserSessionsPanel({ credentials, profiles }: BrowserSessionsP
     removeProxyGroup,
     importProxiesToGroup,
     toggleProxy,
-    removeProxy,
+    removeProxies,
   } = useBrowserSessions();
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
@@ -419,7 +419,7 @@ export function BrowserSessionsPanel({ credentials, profiles }: BrowserSessionsP
           }
         }}
         onToggleProxy={(proxyId) => runBusy(() => toggleProxy(proxyId))}
-        onRemoveProxy={(proxyId) => runBusy(() => removeProxy(proxyId))}
+        onRemoveProxies={(proxyIds) => runBusy(() => removeProxies(proxyIds))}
       />
     </div>
   );

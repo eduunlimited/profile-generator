@@ -36,6 +36,9 @@ export interface OpenBrowserSessionOptions {
   proxyAssignments: ProxyAssignments;
   startUrl?: string;
   pythonPath?: string;
+  automation?: string;
+  entryId?: string;
+  loginEmail?: string;
 }
 
 export interface OpenBrowserSessionOutcome {
@@ -58,6 +61,9 @@ export function buildBrowserSessionLaunchRequest(
     sessionKey,
     legacySessions,
     startUrl: options.startUrl ?? resolveAccountStartUrl(credential.site),
+    automation: options.automation,
+    entryId: options.entryId,
+    loginEmail: options.loginEmail,
     proxyServer: proxy ? formatProxyServer(proxy) : undefined,
     timezone: resolveTimezoneForAccount(
       sessionKey,

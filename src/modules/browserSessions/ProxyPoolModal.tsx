@@ -13,7 +13,7 @@ interface ProxyPoolModalProps {
   onDeleteGroup: (groupId: string) => Promise<void>;
   onImportProxies: (text: string, groupId: string) => Promise<number>;
   onToggleProxy: (proxyId: string) => Promise<void>;
-  onRemoveProxy: (proxyId: string) => Promise<void>;
+  onRemoveProxies: (proxyIds: string[]) => Promise<void>;
 }
 
 export function ProxyPoolModal({
@@ -26,7 +26,7 @@ export function ProxyPoolModal({
   onDeleteGroup,
   onImportProxies,
   onToggleProxy,
-  onRemoveProxy,
+  onRemoveProxies,
 }: ProxyPoolModalProps) {
   const [selectedGroupId, setSelectedGroupId] = useState(PROXY_UNCATEGORIZED_GROUP_ID);
   const [importText, setImportText] = useState("");
@@ -34,6 +34,7 @@ export function ProxyPoolModal({
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setStatusError] = useState<string | null>(null);
+  const [selectedProxyIds, setSelectedProxyIds] = useState<string[]>([]);
 
   useEffect(() => {
     if (open) {
@@ -43,6 +44,7 @@ export function ProxyPoolModal({
       setCreatingGroup(false);
       setStatus(null);
       setStatusError(null);
+      setSelectedProxyIds([]);
     }
   }, [open]);
 
@@ -55,6 +57,33 @@ export function ProxyPoolModal({
   );
 
   const enabledCount = useMemo(() => proxies.filter((proxy) => proxy.enabled).length, [proxies]);
+  const visibleIds = groupProxies.map((proxy) => proxy.id);
+  const selectedVisibleIds = visibleIds.filter((id) => selectedProxyIds.includes(id));
+  const allVisibleSelected = visibleIds.length > 0 && selectedVisibleIds.length === visibleIds.length;
+
+  const toggleProxySelection = (proxyId: string) => {
+    setSelectedProxyIds((current) =>
+      current.includes(proxyId) ? current.filter((id) => id !== proxyId) : [...current, proxyId],
+    );
+  };
+
+  const toggleVisibleSelection = () => {
+    setSelectedProxyIds(allVisibleSelected ? [] : visibleIds);
+  };
+
+  const handleDeleteSelected = async () => {
+    if (selectedVisibleIds.length === 0) return;
+    setStatusError(null);
+    try {
+      await onRemoveProxies(selectedVisibleIds);
+      setSelectedProxyIds([]);
+      setStatus(
+        `Deleted ${selectedVisibleIds.length} ${selectedVisibleIds.length === 1 ? "proxy" : "proxies"}.`,
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : "Could not delete those proxies.");
+    }
+  };
 
   if (!open) {
     return null;
@@ -185,7 +214,10 @@ export function ProxyPoolModal({
                           ? "accounts-category-item active"
                           : "accounts-category-item"
                       }
-                      onClick={() => setSelectedGroupId(group.id)}
+                      onClick={() => {
+                        setSelectedGroupId(group.id);
+                        setSelectedProxyIds([]);
+                      }}
                     >
                       <span className="accounts-category-name">{group.name}</span>
                       <span className="accounts-category-count">
@@ -231,6 +263,14 @@ export function ProxyPoolModal({
               >
                 Add to group
               </button>
+              <button
+                type="button"
+                className="btn-secondary btn-compact"
+                disabled={busy || selectedVisibleIds.length === 0}
+                onClick={() => void handleDeleteSelected()}
+              >
+                Delete selected
+              </button>
               <span className="muted">{groupProxies.length} in this group</span>
             </div>
 
@@ -239,15 +279,32 @@ export function ProxyPoolModal({
                 <table className="browser-sessions-table">
                   <thead>
                     <tr>
+                      <th className="proxy-pool-select-col">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all proxies in this group"
+                          checked={allVisibleSelected}
+                          disabled={busy}
+                          onChange={toggleVisibleSelection}
+                        />
+                      </th>
                       <th>Proxy</th>
                       <th>User</th>
                       <th>Enabled</th>
-                      <th />
                     </tr>
                   </thead>
                   <tbody>
                     {groupProxies.map((proxy) => (
                       <tr key={proxy.id}>
+                        <td className="proxy-pool-select-col">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${proxy.host}:${proxy.port}`}
+                            checked={selectedProxyIds.includes(proxy.id)}
+                            disabled={busy}
+                            onChange={() => toggleProxySelection(proxy.id)}
+                          />
+                        </td>
                         <td title={formatProxyLabel(proxy)}>
                           {proxy.host}:{proxy.port}
                         </td>
@@ -261,16 +318,6 @@ export function ProxyPoolModal({
                             disabled={busy}
                             onChange={() => void onToggleProxy(proxy.id)}
                           />
-                        </td>
-                        <td className="col-actions">
-                          <button
-                            type="button"
-                            className="btn-secondary btn-compact"
-                            disabled={busy}
-                            onClick={() => void onRemoveProxy(proxy.id)}
-                          >
-                            Remove
-                          </button>
                         </td>
                       </tr>
                     ))}

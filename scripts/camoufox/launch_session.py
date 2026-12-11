@@ -50,6 +50,35 @@ def _clear_session_running(session_dir: Path) -> None:
         (session_dir / "session-running.json").unlink()
 
 
+def _emit_automation_progress(request: dict[str, Any], message: str) -> None:
+    entry_id = str(request.get("entryId") or "").strip()
+    if not entry_id:
+        return
+    _emit(
+        {
+            "ok": True,
+            "event": "automation-progress",
+            "entryId": entry_id,
+            "message": message,
+        }
+    )
+
+
+def _emit_automation(request: dict[str, Any], ok: bool, message: str) -> None:
+    entry_id = str(request.get("entryId") or "").strip()
+    if not entry_id:
+        return
+    _emit(
+        {
+            "ok": ok,
+            "event": "automation",
+            "entryId": entry_id,
+            "message": message,
+            "error": None if ok else message,
+        }
+    )
+
+
 def _emit(payload: dict[str, Any]) -> None:
     _STATUS_STREAM.write((json.dumps(payload) + "\n").encode("utf-8"))
     _STATUS_STREAM.flush()
@@ -189,7 +218,24 @@ async def run_session(request: dict[str, Any]) -> dict[str, Any]:
     try:
         await import_storage_state_once(context, session_dir)
         page = context.pages[0] if context.pages else await context.new_page()
-        load_task = asyncio.create_task(_load_start_url(page, start_url))
+        automation = str(request.get("automation") or "").strip()
+        if automation == "target-sign-in":
+            try:
+                from target_sign_in import open_target_sign_in
+
+                def on_verification() -> None:
+                    _emit_automation_progress(
+                        request,
+                        "Target is showing Press & hold. Finish that check in the browser.",
+                    )
+
+                login_email = str(request.get("loginEmail") or "").strip()
+                await open_target_sign_in(page, on_verification, login_email)
+                _emit_automation(request, True, "Entered the email and pressed Continue.")
+            except Exception as exc:
+                _emit_automation(request, False, _friendly_error(exc))
+        else:
+            load_task = asyncio.create_task(_load_start_url(page, start_url))
         await _wait_for_user_close(context, page)
 
         if load_task:

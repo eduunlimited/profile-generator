@@ -44,6 +44,12 @@ pub struct BrowserSessionLaunchRequest {
     pub timezone: Option<String>,
     pub locale: Option<String>,
     pub python_path: Option<String>,
+    #[serde(default)]
+    pub automation: Option<String>,
+    #[serde(default)]
+    pub entry_id: Option<String>,
+    #[serde(default)]
+    pub login_email: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -57,6 +63,12 @@ struct PythonLaunchPayload {
     start_url: Option<String>,
     timezone: Option<String>,
     locale: Option<String>,
+    #[serde(default)]
+    automation: Option<String>,
+    #[serde(default)]
+    entry_id: Option<String>,
+    #[serde(default)]
+    login_email: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -208,12 +220,84 @@ pub fn list_running_browser_sessions(
     sorted
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutomationLine {
+    ok: bool,
+    event: Option<String>,
+    entry_id: Option<String>,
+    message: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryAutomationEvent {
+    entry_id: String,
+    ok: bool,
+    message: String,
+}
+
 fn watch_browser_session(
     app: AppHandle,
     registry: BrowserSessionRegistry,
     account_id: String,
     mut child: std::process::Child,
+    lines: mpsc::Receiver<Result<String, String>>,
 ) {
+    let app_events = app.clone();
+    thread::spawn(move || {
+        while let Ok(Ok(line)) = lines.recv() {
+            let Ok(parsed) = serde_json::from_str::<AutomationLine>(&line) else {
+                continue;
+            };
+            if parsed.event.as_deref() == Some("automation-progress") {
+                let Some(entry_id) = parsed.entry_id.clone().filter(|value| !value.trim().is_empty()) else {
+                    continue;
+                };
+                let message = parsed
+                    .message
+                    .clone()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| "Waiting in the browser.".to_string());
+                let _ = app_events.emit(
+                    "entry-automation-progress",
+                    EntryAutomationEvent {
+                        entry_id,
+                        ok: true,
+                        message,
+                    },
+                );
+                continue;
+            }
+            if parsed.event.as_deref() != Some("automation") {
+                continue;
+            }
+            let Some(entry_id) = parsed.entry_id.filter(|value| !value.trim().is_empty()) else {
+                continue;
+            };
+            let message = parsed
+                .message
+                .or(parsed.error)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if parsed.ok {
+                        "Automation finished.".to_string()
+                    } else {
+                        "Automation failed.".to_string()
+                    }
+                });
+            let _ = app_events.emit(
+                "entry-automation",
+                EntryAutomationEvent {
+                    entry_id,
+                    ok: parsed.ok,
+                    message,
+                },
+            );
+        }
+    });
+
     thread::spawn(move || {
         let _ = child.wait();
         registry.unregister(&account_id);
@@ -700,37 +784,39 @@ fn error_with_launcher_stderr(message: String, stderr_rx: &mpsc::Receiver<String
     }
 }
 
-fn read_launcher_line(
+fn spawn_launcher_lines(
     stdout: std::process::ChildStdout,
-    timeout: Duration,
-) -> Result<String, String> {
+) -> mpsc::Receiver<Result<String, String>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         let mut buf = Vec::new();
-        let result = loop {
+        loop {
             buf.clear();
             match reader.read_until(b'\n', &mut buf) {
-                Ok(0) => break Err("Camoufox launcher returned no output.".to_string()),
+                Ok(0) => break,
                 Ok(_) => {
                     let line = String::from_utf8_lossy(&buf);
                     let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if trimmed.starts_with('{') {
-                        break Ok(trimmed.to_string());
+                    if trimmed.starts_with('{') && tx.send(Ok(trimmed.to_string())).is_err() {
+                        break;
                     }
                 }
                 Err(error) => {
-                    break Err(format!("Failed to read Camoufox launcher output: {error}"))
+                    let _ = tx.send(Err(format!("Failed to read Camoufox launcher output: {error}")));
+                    break;
                 }
             }
-        };
-        let _ = tx.send(result);
+        }
     });
+    rx
+}
 
-    match rx.recv_timeout(timeout) {
+fn first_launcher_line(
+    lines: &mpsc::Receiver<Result<String, String>>,
+    timeout: Duration,
+) -> Result<String, String> {
+    match lines.recv_timeout(timeout) {
         Ok(Ok(line)) if line.trim().is_empty() => Err("Camoufox launcher returned no output.".to_string()),
         Ok(Ok(line)) => Ok(line),
         Ok(Err(error)) => Err(error),
@@ -830,6 +916,9 @@ pub fn launch_browser_session(
         start_url: request.start_url.clone(),
         timezone: request.timezone.clone(),
         locale: request.locale.clone().or(Some("en-US".to_string())),
+        automation: request.automation.clone(),
+        entry_id: request.entry_id.clone(),
+        login_email: request.login_email.clone(),
     };
 
     let payload_json =
@@ -857,7 +946,8 @@ pub fn launch_browser_session(
         .stdout
         .take()
         .ok_or("Camoufox launcher did not expose stdout.")?;
-    let line = match read_launcher_line(stdout, Duration::from_secs(45)) {
+    let lines = spawn_launcher_lines(stdout);
+    let line = match first_launcher_line(&lines, Duration::from_secs(45)) {
         Ok(line) => line,
         Err(message) => {
             let _ = child.kill();
@@ -875,7 +965,7 @@ pub fn launch_browser_session(
         }
         if parsed.started.unwrap_or(false) {
             registry.register(session_id.clone(), child.id());
-            watch_browser_session(app.clone(), registry.clone(), session_id, child);
+            watch_browser_session(app.clone(), registry.clone(), session_id, child, lines);
             return launch_result_from_response(parsed, &request, &session_dir);
         }
         let _ = child.kill();

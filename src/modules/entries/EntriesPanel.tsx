@@ -1,25 +1,38 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { listEntries, listImapAccounts, saveEntries } from "../../lib/api";
+import { formatInvokeError } from "../../lib/formatInvokeError";
 import { initLocalDataStore } from "../../lib/localDataStore";
+import { isTauriRuntime } from "../../lib/env";
 import { ACCOUNT_SITES } from "../../lib/profileEmailUtils";
-import type { AutomationEntry, Credential, EntryAccountSource, EntryStatus, ImapAccount } from "../../lib/types";
+import type { AutomationEntry, Credential, EntryAccountSource, EntryStatus, ImapAccount, ProfileSummary } from "../../lib/types";
 import { useResizableTableColumns } from "../../hooks/useResizableTableColumns";
 import { ResizableTh, TableColGroup } from "../../components/ResizableTable";
 import { Field } from "../../components/ui";
+import { useBrowserSessions } from "../browserSessions/useBrowserSessions";
 import {
   ENTRY_AUTOMATIONS,
+  applyEntryResult,
   automationById,
   automationLabel,
   countEntries,
   entryIdentity,
   reportByAutomation,
 } from "./automations";
+import { sessionLaunchForEntry } from "./startEntry";
 
 interface EntriesPanelProps {
   credentials: Credential[];
+  profiles: ProfileSummary[];
 }
 
-const ENTRY_COLUMNS = ["site", "account", "source", "automation", "result", "loaded", "actions"] as const;
+interface EntryAutomationEvent {
+  entryId: string;
+  ok: boolean;
+  message: string;
+}
+
+const ENTRY_COLUMNS = ["select", "site", "account", "source", "automation", "result", "loaded", "actions"] as const;
 
 type StatusFilter = "all" | EntryStatus;
 
@@ -55,7 +68,8 @@ function sourceLabel(source: EntryAccountSource): string {
   return source === "imap" ? "IMAP key" : "Email + password";
 }
 
-function resultLabel(status: EntryStatus): string {
+function resultLabel(status: EntryStatus, running: boolean): string {
+  if (running) return "Running";
   if (status === "success") return "Succeeded";
   if (status === "failed") return "Failed";
   return "Queued";
@@ -72,7 +86,7 @@ function formatWhen(value: string): string {
   });
 }
 
-export function EntriesPanel({ credentials }: EntriesPanelProps) {
+export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
   const [entries, setEntries] = useState<AutomationEntry[]>([]);
   const [imapAccounts, setImapAccounts] = useState<ImapAccount[]>([]);
   const [loading, setLoading] = useState(true);
@@ -81,6 +95,11 @@ export function EntriesPanel({ credentials }: EntriesPanelProps) {
   const [loadOpen, setLoadOpen] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
+  const entriesRef = useRef<AutomationEntry[]>([]);
+  const runningSessionsRef = useRef<Record<string, string>>({});
+  const sessions = useBrowserSessions();
 
   useEffect(() => {
     let cancelled = false;
@@ -90,6 +109,7 @@ export function EntriesPanel({ credentials }: EntriesPanelProps) {
         await initLocalDataStore();
         const [nextEntries, nextImap] = await Promise.all([listEntries(), listImapAccounts()]);
         if (!cancelled) {
+          entriesRef.current = nextEntries;
           setEntries(nextEntries);
           setImapAccounts(nextImap);
         }
@@ -123,6 +143,9 @@ export function EntriesPanel({ credentials }: EntriesPanelProps) {
 
   const tableColumns = useResizableTableColumns({
     columnIds: ENTRY_COLUMNS,
+    lockedIds: ["select"],
+    minWidths: { select: 44 },
+    maxWidths: { select: 44 },
     storageKey: "entries",
     fitKey: filtered
       .map((entry) =>
@@ -131,17 +154,160 @@ export function EntriesPanel({ credentials }: EntriesPanelProps) {
       .join("\n"),
   });
 
+  const commitEntries = async (next: AutomationEntry[]) => {
+    entriesRef.current = next;
+    setEntries(next);
+    await saveEntries(next);
+  };
+
+  const patchEntry = async (id: string, updater: (entry: AutomationEntry) => AutomationEntry) => {
+    const next = entriesRef.current.map((entry) => (entry.id === id ? updater(entry) : entry));
+    await commitEntries(next);
+  };
+
+  const finishRunning = (id: string) => {
+    delete runningSessionsRef.current[id];
+    setRunningIds((current) => {
+      if (!current.has(id)) return current;
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return undefined;
+    let unlistenProgress: (() => void) | undefined;
+    let unlistenAutomation: (() => void) | undefined;
+    let unlistenEnded: (() => void) | undefined;
+    let cancelled = false;
+
+    void listen<EntryAutomationEvent>("entry-automation-progress", (event) => {
+      const { entryId, message } = event.payload;
+      if (!entryId || !message) return;
+      void patchEntry(entryId, (entry) =>
+        entry.status === "queued" ? { ...entry, message, updatedAt: new Date().toISOString() } : entry,
+      );
+    }).then((dispose) => {
+      if (cancelled) dispose();
+      else unlistenProgress = dispose;
+    });
+
+    void listen<EntryAutomationEvent>("entry-automation", (event) => {
+      const { entryId, ok, message } = event.payload;
+      if (!entryId) return;
+      finishRunning(entryId);
+      const current = entriesRef.current.find((entry) => entry.id === entryId);
+      if (!current) return;
+      void patchEntry(entryId, (entry) => applyEntryResult(entry, ok ? "success" : "failed", message));
+    }).then((dispose) => {
+      if (cancelled) dispose();
+      else unlistenAutomation = dispose;
+    });
+
+    void listen<string>("browser-session-ended", (event) => {
+      const sessionKey = event.payload;
+      const ended = Object.entries(runningSessionsRef.current)
+        .filter(([, key]) => key === sessionKey)
+        .map(([id]) => id);
+      for (const id of ended) {
+        const current = entriesRef.current.find((entry) => entry.id === id);
+        finishRunning(id);
+        if (current && current.status === "queued") {
+          void patchEntry(id, (entry) =>
+            applyEntryResult(entry, "failed", "The browser closed before Target sign in opened."),
+          );
+        }
+      }
+    }).then((dispose) => {
+      if (cancelled) dispose();
+      else unlistenEnded = dispose;
+    });
+
+    return () => {
+      cancelled = true;
+      unlistenProgress?.();
+      unlistenAutomation?.();
+      unlistenEnded?.();
+    };
+  }, []);
+
   const toggleFilter = (next: EntryStatus) => {
     setStatusFilter((current) => (current === next ? "all" : next));
+  };
+
+  const visibleIds = filtered.map((entry) => entry.id);
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+
+  const toggleSelected = (id: string) => {
+    setSelectedIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+  };
+
+  const toggleVisible = () => {
+    setSelectedIds((current) => {
+      if (allVisibleSelected) {
+        return current.filter((id) => !visibleIds.includes(id));
+      }
+      return [...new Set([...current, ...visibleIds])];
+    });
+  };
+
+  const startEntries = async (batch: AutomationEntry[]) => {
+    const pending = batch.filter((entry) => !runningIds.has(entry.id));
+    if (pending.length === 0) return;
+    setBusy(true);
+    setStatus(null);
+    setRunningIds((current) => {
+      const next = new Set(current);
+      for (const entry of pending) next.add(entry.id);
+      return next;
+    });
+    try {
+      for (let index = 0; index < pending.length; index += 1) {
+        const entry = pending[index];
+        setStatus(`Starting ${index + 1} of ${pending.length}: ${entry.accountLabel}`);
+        try {
+          const launch = sessionLaunchForEntry(entry, credentials, imapAccounts);
+          await patchEntry(entry.id, (current) => ({
+            ...current,
+            status: "queued",
+            message: "Opening the saved session…",
+            updatedAt: new Date().toISOString(),
+            finishedAt: undefined,
+          }));
+          const result = await sessions.openSessionForAccount(launch.credential, profiles, launch.group, {
+            startUrl: launch.startUrl,
+            automation: launch.automation,
+            entryId: entry.id,
+            loginEmail: launch.loginEmail,
+          });
+          runningSessionsRef.current[entry.id] = result.sessionId;
+          await patchEntry(entry.id, (current) =>
+            current.status === "queued"
+              ? { ...current, message: "Opening Target, then the email step.", updatedAt: new Date().toISOString() }
+              : current,
+          );
+        } catch (error) {
+          finishRunning(entry.id);
+          await patchEntry(entry.id, (current) =>
+            applyEntryResult(current, "failed", formatInvokeError(error, "Could not start that entry.")),
+          );
+        }
+      }
+      setStatus(`Started ${pending.length} ${pending.length === 1 ? "entry" : "entries"}.`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleRemove = async (entry: AutomationEntry) => {
     setBusy(true);
     setStatus(null);
     try {
-      const next = entries.filter((item) => item.id !== entry.id);
-      await saveEntries(next);
-      setEntries(next);
+      const next = entriesRef.current.filter((item) => item.id !== entry.id);
+      await commitEntries(next);
+      setSelectedIds((current) => current.filter((id) => id !== entry.id));
+      finishRunning(entry.id);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Could not remove that entry.");
     } finally {
@@ -153,9 +319,8 @@ export function EntriesPanel({ credentials }: EntriesPanelProps) {
     setBusy(true);
     setStatus(null);
     try {
-      const next = [...created, ...entries];
-      await saveEntries(next);
-      setEntries(next);
+      const next = [...created, ...entriesRef.current];
+      await commitEntries(next);
       const automation = automationLabel(created[0]?.automationId || "");
       const site = created[0]?.site || "accounts";
       const skippedNote = skipped > 0 ? ` ${skipped} already queued.` : "";
@@ -179,9 +344,9 @@ export function EntriesPanel({ credentials }: EntriesPanelProps) {
           <div>
             <h2>Entries</h2>
             <p className="muted">
-              Load a site and an account, then assign an automation. Each row stays queued until its
-              runner finishes, then it reports succeeded or failed. Runs use the Sessions profile for
-              that email.
+              Load a site and an account, then assign an automation. Start selected rows or every
+              queued row. A Target sign-in opens that email&apos;s Camoufox session, then clicks
+              Account and Sign in or create account.
             </p>
           </div>
         </div>
@@ -194,7 +359,7 @@ export function EntriesPanel({ credentials }: EntriesPanelProps) {
           >
             <span className="order-tile-label">Queued</span>
             <strong className="order-tile-value">{counts.queued}</strong>
-            <span className="order-tile-hint">Waiting for a runner</span>
+            <span className="order-tile-hint">Not started yet</span>
           </button>
           <button
             type="button"
@@ -239,7 +404,23 @@ export function EntriesPanel({ credentials }: EntriesPanelProps) {
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
-              <button type="button" className="btn-primary btn-compact" disabled={busy} onClick={() => setLoadOpen(true)}>
+              <button
+                type="button"
+                className="btn-secondary btn-compact"
+                disabled={busy || selectedIds.length === 0}
+                onClick={() => void startEntries(entries.filter((entry) => selectedIds.includes(entry.id)))}
+              >
+                Start selected
+              </button>
+              <button
+                type="button"
+                className="btn-primary btn-compact"
+                disabled={busy || counts.queued === 0}
+                onClick={() => void startEntries(entries.filter((entry) => entry.status === "queued"))}
+              >
+                Start all queued
+              </button>
+              <button type="button" className="btn-secondary btn-compact" disabled={busy} onClick={() => setLoadOpen(true)}>
                 Load accounts
               </button>
             </div>
@@ -254,6 +435,14 @@ export function EntriesPanel({ credentials }: EntriesPanelProps) {
                 <TableColGroup columns={tableColumns} />
                 <thead>
                   <tr>
+                    <ResizableTh columns={tableColumns} id="select" className="col-select">
+                      <input
+                        type="checkbox"
+                        aria-label="Select visible entries"
+                        checked={allVisibleSelected}
+                        onChange={toggleVisible}
+                      />
+                    </ResizableTh>
                     <ResizableTh columns={tableColumns} id="site">
                       Site
                     </ResizableTh>
@@ -289,8 +478,18 @@ export function EntriesPanel({ credentials }: EntriesPanelProps) {
                       </td>
                     </tr>
                   ) : (
-                    filtered.map((entry) => (
+                    filtered.map((entry) => {
+                      const running = runningIds.has(entry.id);
+                      return (
                       <tr key={entry.id}>
+                        <td className="col-select">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${entry.accountLabel}`}
+                            checked={selectedIds.includes(entry.id)}
+                            onChange={() => toggleSelected(entry.id)}
+                          />
+                        </td>
                         <td>{entry.site}</td>
                         <td className="col-email" title={entry.accountLabel}>
                           {entry.accountLabel}
@@ -298,8 +497,11 @@ export function EntriesPanel({ credentials }: EntriesPanelProps) {
                         <td>{sourceLabel(entry.accountSource)}</td>
                         <td title={automationById(entry.automationId)?.detail}>{automationLabel(entry.automationId)}</td>
                         <td>
-                          <span className={`entry-result entry-result-${entry.status}`} title={entry.message || undefined}>
-                            {resultLabel(entry.status)}
+                          <span
+                            className={`entry-result entry-result-${running ? "running" : entry.status}`}
+                            title={entry.message || undefined}
+                          >
+                            {resultLabel(entry.status, running)}
                           </span>
                           {entry.message ? <span className="entry-result-message">{entry.message}</span> : null}
                         </td>
@@ -308,14 +510,15 @@ export function EntriesPanel({ credentials }: EntriesPanelProps) {
                           <button
                             type="button"
                             className="btn-secondary btn-compact"
-                            disabled={busy}
+                            disabled={busy || running}
                             onClick={() => void handleRemove(entry)}
                           >
                             Remove
                           </button>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -467,7 +670,7 @@ function LoadEntriesModal({ credentials, imapAccounts, entries, busy, onClose, o
           </Field>
           <Field
             label="Automation"
-            hint={`${automationById(automationId)?.detail ?? ""} The runner is not connected yet.`.trim()}
+            hint={automationById(automationId)?.detail}
           >
             <select value={automationId} onChange={(event) => setAutomationId(event.target.value)}>
               {ENTRY_AUTOMATIONS.map((automation) => (

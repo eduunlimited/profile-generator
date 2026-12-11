@@ -1,6 +1,6 @@
 [package]
 name = "profile-generator"
-version = "0.2.168"
+version = "0.2.169"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"

@@ -182,8 +182,9 @@ export function assignNextUntriedProxy(
   accountId: string,
   assignments: ProxyAssignments,
   triedProxyIds: Set<string>,
+  groupId?: string,
 ): ReassignProxyResult {
-  const enabled = enabledProxies(proxies);
+  const enabled = enabledProxies(proxies).filter((proxy) => !groupId || proxyGroupId(proxy) === groupId);
   const usedByOthers = new Set(
     Object.entries(assignments)
       .filter(([id]) => id !== accountId)
@@ -204,11 +205,11 @@ export function assignNextUntriedProxy(
     return {
       assignments,
       proxy: null,
-      error: "No more proxies to try.",
+      error: groupId ? "No more proxies in this group to try." : "No more proxies to try.",
     };
   }
 
-  const picked = candidates[0];
+  const picked = candidates[Math.floor(Math.random() * candidates.length)];
   if (!picked) {
     return { assignments, proxy: null, error: "Could not pick next proxy." };
   }

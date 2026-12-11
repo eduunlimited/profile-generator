@@ -307,6 +307,7 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
       for (const entry of pending) next.add(entry.id);
       return next;
     });
+    let started = 0;
     try {
       for (let index = 0; index < pending.length; index += 1) {
         const entry = pending[index];
@@ -317,7 +318,7 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
           await patchEntry(entry.id, (current) => ({
             ...current,
             status: "queued",
-            message: "Opening the saved session…",
+            message: "Checking the proxy…",
             updatedAt: new Date().toISOString(),
             finishedAt: undefined,
           }));
@@ -326,12 +327,23 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
             automation: launch.automation,
             entryId: entry.id,
             loginEmail: launch.loginEmail,
+            shouldStop: () => stopRequestedRef.current.has(entry.id),
+            onProxyAttempt: async ({ attempt, maxAttempts, endpoint }) => {
+              const message =
+                attempt === 1
+                  ? `Checking proxy ${endpoint}…`
+                  : `Proxy failed. Trying ${endpoint} (${attempt} of ${maxAttempts})…`;
+              await patchEntry(entry.id, (current) =>
+                current.status === "queued" ? { ...current, message, updatedAt: new Date().toISOString() } : current,
+              );
+            },
           });
           rememberSession(entry.id, result.sessionId);
           if (stopRequestedRef.current.has(entry.id)) {
             await sessions.stopSession(result.sessionId);
             continue;
           }
+          started += 1;
           await patchEntry(entry.id, (current) =>
             current.status === "queued"
               ? { ...current, message: "Opening Target, then the email step.", updatedAt: new Date().toISOString() }
@@ -344,12 +356,16 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
           }
           finishRunning(entry.id);
           forgetSession(entry.id);
-          await patchEntry(entry.id, (current) =>
-            applyEntryResult(current, "failed", formatInvokeError(error, "Could not start that entry.")),
-          );
+          const message = formatInvokeError(error, "Could not start that entry.");
+          setStatus(message);
+          await patchEntry(entry.id, (current) => applyEntryResult(current, "failed", message));
         }
       }
-      setStatus(`Started ${pending.length} ${pending.length === 1 ? "entry" : "entries"}.`);
+      if (started === pending.length) {
+        setStatus(`Started ${pending.length} ${pending.length === 1 ? "entry" : "entries"}.`);
+      } else if (started > 0) {
+        setStatus(`Started ${started} of ${pending.length}.`);
+      }
     } finally {
       setBusy(false);
     }

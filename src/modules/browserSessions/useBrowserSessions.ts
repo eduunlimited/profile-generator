@@ -283,7 +283,14 @@ export function useBrowserSessions() {
       credential: Credential,
       profiles: ProfileSummary[],
       group: EmailSessionGroup,
-      extras?: { startUrl?: string; automation?: string; entryId?: string; loginEmail?: string },
+      extras?: {
+        startUrl?: string;
+        automation?: string;
+        entryId?: string;
+        loginEmail?: string;
+        onProxyAttempt?: (update: { attempt: number; maxAttempts: number; endpoint: string }) => void | Promise<void>;
+        shouldStop?: () => boolean;
+      },
     ): Promise<BrowserSessionLaunchResult> => {
       await persistPythonPath();
       const adopted = adoptEmailProxyAssignments(group.credentials, proxyAssignments);
@@ -298,6 +305,8 @@ export function useBrowserSessions() {
         automation: extras?.automation,
         entryId: extras?.entryId,
         loginEmail: extras?.loginEmail,
+        onProxyAttempt: extras?.onProxyAttempt,
+        shouldStop: extras?.shouldStop,
       });
 
       const assignmentsChanged =

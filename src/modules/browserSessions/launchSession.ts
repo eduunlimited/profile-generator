@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime } from "../../lib/env";
 import { getPythonPath } from "../../lib/browserStorage";
+import { formatInvokeError } from "../../lib/formatInvokeError";
 import type { Credential, ProfileSummary } from "../../lib/types";
 import {
   buildAccountSessionLabel,
@@ -39,6 +40,8 @@ export interface OpenBrowserSessionOptions {
   automation?: string;
   entryId?: string;
   loginEmail?: string;
+  onProxyAttempt?: (update: { attempt: number; maxAttempts: number; endpoint: string }) => void | Promise<void>;
+  shouldStop?: () => boolean;
 }
 
 export interface OpenBrowserSessionOutcome {
@@ -134,15 +137,25 @@ export async function openBrowserSession(
   let lastError = "Proxy test failed.";
 
   for (let attempt = 1; attempt <= MAX_PROXY_ATTEMPTS; attempt += 1) {
+    if (options.shouldStop?.()) {
+      throw new Error("Stopped.");
+    }
     const sessionKey = emailSessionKey(options.credential);
     const proxy = resolveProxyForAccount(options.proxies, sessionKey, assignments);
     if (!proxy) {
       throw new Error("No enabled proxy available.");
     }
 
+    const endpoint = `${proxy.host}:${proxy.port}`;
+    await options.onProxyAttempt?.({ attempt, maxAttempts: MAX_PROXY_ATTEMPTS, endpoint });
     triedProxyIds.add(proxy.id);
     const proxyServer = formatProxyServer(proxy);
-    const test = await testProxy(proxyServer);
+    let test: ProxyTestResult;
+    try {
+      test = await testProxy(proxyServer);
+    } catch (error) {
+      test = { ok: false, message: formatInvokeError(error, "Proxy test failed.") };
+    }
     if (test.ok) {
       const request = buildBrowserSessionLaunchRequest({
         ...options,
@@ -173,16 +186,18 @@ export async function openBrowserSession(
       sessionKey,
       assignments,
       triedProxyIds,
+      proxy.groupId || "proxy-uncategorized",
     );
     if (!next.proxy) {
-      throw new Error(
-        `Could not find a working proxy after trying ${triedProxyIds.size} proxy(ies). ${lastError}`,
-      );
+      throw new Error(proxyGiveUpMessage(triedProxyIds.size, lastError));
     }
     assignments = next.assignments;
   }
 
-  throw new Error(
-    `Could not find a working proxy after ${MAX_PROXY_ATTEMPTS} attempts. ${lastError}`,
-  );
+  throw new Error(proxyGiveUpMessage(triedProxyIds.size, lastError));
+}
+
+function proxyGiveUpMessage(tried: number, lastError: string): string {
+  const count = `${tried} ${tried === 1 ? "proxy" : "proxies"}`;
+  return `Tried ${count} and none connected. ${lastError}`;
 }

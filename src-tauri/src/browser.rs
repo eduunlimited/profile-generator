@@ -743,11 +743,15 @@ async fn test_proxy_async(proxy_server: &str) -> Result<ProxyTestResult, String>
         .build()
         .map_err(|error| format!("Could not build HTTP client: {error}"))?;
 
-    let response = client
-        .get("https://api.ipify.org?format=json")
-        .send()
-        .await
-        .map_err(|error| friendly_proxy_error(&error))?;
+    let response = match client.get("https://api.ipify.org?format=json").send().await {
+        Ok(response) => response,
+        Err(error) => {
+            return Ok(ProxyTestResult {
+                ok: false,
+                message: friendly_proxy_error(&error),
+            });
+        }
+    };
 
     if !response.status().is_success() {
         return Ok(ProxyTestResult {

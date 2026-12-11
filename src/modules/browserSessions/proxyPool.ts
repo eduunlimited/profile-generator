@@ -96,6 +96,51 @@ export interface ReassignProxyResult {
   error?: string;
 }
 
+function proxyGroupId(proxy: ProxyEntry): string {
+  return proxy.groupId || "proxy-uncategorized";
+}
+
+/** Assign a different enabled proxy from one group, leaving other emails on their own proxies. */
+export function assignProxyFromGroup(
+  proxies: ProxyEntry[],
+  accountId: string,
+  assignments: ProxyAssignments,
+  groupId: string,
+): ReassignProxyResult {
+  const enabled = enabledProxies(proxies).filter((proxy) => proxyGroupId(proxy) === groupId);
+  if (enabled.length === 0) {
+    return { assignments, proxy: null, error: "That group has no enabled proxy." };
+  }
+
+  const currentProxyId = assignments[accountId];
+  const usedByOthers = new Set(
+    Object.entries(assignments)
+      .filter(([id]) => id !== accountId)
+      .map(([, proxyId]) => proxyId),
+  );
+  const available = enabled.filter((proxy) => proxy.id !== currentProxyId && !usedByOthers.has(proxy.id));
+  if (available.length === 0) {
+    const onlyCurrent = enabled.some((proxy) => proxy.id === currentProxyId && !usedByOthers.has(proxy.id));
+    return {
+      assignments,
+      proxy: null,
+      error: onlyCurrent
+        ? "That group has no other unused proxy."
+        : "Every proxy in that group is already assigned.",
+    };
+  }
+
+  const picked = available[Math.floor(Math.random() * available.length)];
+  if (!picked) {
+    return { assignments, proxy: null, error: "Could not choose a proxy from that group." };
+  }
+
+  return {
+    assignments: { ...assignments, [accountId]: picked.id },
+    proxy: picked,
+  };
+}
+
 export function reassignProxyForAccount(
   proxies: ProxyEntry[],
   accountId: string,

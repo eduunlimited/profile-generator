@@ -11,6 +11,8 @@ import { ResizableTh, TableColGroup } from "../../components/ResizableTable";
 import { ConfirmDeleteModal } from "../../components/ConfirmDeleteModal";
 import { Field } from "../../components/ui";
 import { useBrowserSessions } from "../browserSessions/useBrowserSessions";
+import { proxyGroupLabel, sortProxyGroups } from "../browserSessions/proxyGroupUtils";
+import type { ProxyEntry } from "../browserSessions/types";
 import {
   ENTRY_AUTOMATIONS,
   applyEntryResult,
@@ -20,7 +22,7 @@ import {
   entryIdentity,
   reportByAutomation,
 } from "./automations";
-import { sessionLaunchForEntry } from "./startEntry";
+import { sessionKeyForEntry, sessionLaunchForEntry } from "./startEntry";
 
 interface EntriesPanelProps {
   credentials: Credential[];
@@ -33,7 +35,7 @@ interface EntryAutomationEvent {
   message: string;
 }
 
-const ENTRY_COLUMNS = ["select", "site", "account", "source", "automation", "result", "loaded", "actions"] as const;
+const ENTRY_COLUMNS = ["select", "site", "account", "proxy", "source", "automation", "result", "loaded", "actions"] as const;
 
 type StatusFilter = "all" | EntryStatus;
 
@@ -76,6 +78,10 @@ function resultLabel(status: EntryStatus, running: boolean): string {
   return "Queued";
 }
 
+function proxyEndpoint(proxy: Pick<ProxyEntry, "host" | "port"> | null): string {
+  return proxy ? `${proxy.host}:${proxy.port}` : "—";
+}
+
 function formatWhen(value: string): string {
   const parsed = Date.parse(value);
   if (!Number.isFinite(parsed)) return "—";
@@ -104,6 +110,7 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
   const runningSessionsRef = useRef<Record<string, string>>({});
   const stopRequestedRef = useRef<Set<string>>(new Set());
   const sessions = useBrowserSessions();
+  const proxyGroups = useMemo(() => sortProxyGroups(sessions.proxyGroups), [sessions.proxyGroups]);
 
   useEffect(() => {
     let cancelled = false;
@@ -357,6 +364,25 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
     }
   };
 
+  const changeEntryProxy = async (entry: AutomationEntry, groupId: string) => {
+    const sessionKey = sessionKeyForEntry(entry, credentials, imapAccounts);
+    if (!sessionKey) {
+      setStatus("That entry has no email, so a proxy cannot be assigned.");
+      return;
+    }
+    setBusy(true);
+    setStatus(null);
+    try {
+      const proxy = await sessions.assignProxyGroup(sessionKey, groupId);
+      const groupName = proxyGroupLabel(proxyGroups, proxy.groupId);
+      setStatus(`Assigned ${entry.accountLabel} to ${proxy.host}:${proxy.port} from ${groupName}.`);
+    } catch (error) {
+      setStatus(formatInvokeError(error, "Could not change that proxy."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const stopEntry = async (entry: AutomationEntry) => {
     stopRequestedRef.current.add(entry.id);
     const sessionId = runningSessionsRef.current[entry.id];
@@ -550,6 +576,9 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                     <ResizableTh columns={tableColumns} id="account">
                       Account
                     </ResizableTh>
+                    <ResizableTh columns={tableColumns} id="proxy">
+                      Proxy
+                    </ResizableTh>
                     <ResizableTh columns={tableColumns} id="source">
                       Source
                     </ResizableTh>
@@ -595,6 +624,39 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                         <td>{entry.site}</td>
                         <td className="col-email" title={entry.accountLabel}>
                           {entry.accountLabel}
+                        </td>
+                        <td>
+                          {(() => {
+                            const sessionKey = sessionKeyForEntry(entry, credentials, imapAccounts);
+                            const proxy = sessionKey ? sessions.getAssignedProxy(sessionKey) : null;
+                            const endpoint = proxyEndpoint(proxy);
+                            const groupName = proxy ? proxyGroupLabel(proxyGroups, proxy.groupId) : "";
+                            return (
+                              <div className="entry-proxy">
+                                <span className="entry-proxy-label" title={proxy ? `${endpoint} · ${groupName}` : undefined}>
+                                  {endpoint}
+                                </span>
+                                {groupName ? <span className="entry-proxy-group">{groupName}</span> : null}
+                                <select
+                                  aria-label={`Change proxy group for ${entry.accountLabel}`}
+                                  value=""
+                                  disabled={busy || canStop || !sessionKey}
+                                  onChange={(event) => {
+                                    const groupId = event.currentTarget.value;
+                                    if (!groupId) return;
+                                    void changeEntryProxy(entry, groupId);
+                                  }}
+                                >
+                                  <option value="">Change group…</option>
+                                  {proxyGroups.map((group) => (
+                                    <option key={group.id} value={group.id}>
+                                      {group.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td>{sourceLabel(entry.accountSource)}</td>
                         <td title={automationById(entry.automationId)?.detail}>{automationLabel(entry.automationId)}</td>

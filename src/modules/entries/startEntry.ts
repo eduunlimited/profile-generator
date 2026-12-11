@@ -63,6 +63,18 @@ function syntheticCredential(entry: AutomationEntry, email: string): Credential 
   };
 }
 
+export function sessionKeyForEntry(
+  entry: AutomationEntry,
+  credentials: Credential[],
+  imapAccounts: ImapAccount[],
+): string | null {
+  try {
+    return emailForEntry(entry, credentials, imapAccounts);
+  } catch {
+    return null;
+  }
+}
+
 export function sessionLaunchForEntry(
   entry: AutomationEntry,
   credentials: Credential[],

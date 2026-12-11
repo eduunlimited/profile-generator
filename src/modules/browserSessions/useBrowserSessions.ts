@@ -13,6 +13,7 @@ import {
   stopBrowserSession,
 } from "./launchSession";
 import {
+  assignProxyFromGroup,
   ensureProxyAssignments,
   reassignProxyForAccount,
   resolveProxyForAccount,
@@ -209,6 +210,18 @@ export function useBrowserSessions() {
     [proxies, proxyAssignments],
   );
 
+  const assignProxyGroup = useCallback(
+    async (accountId: string, groupId: string) => {
+      const result = assignProxyFromGroup(proxies, accountId, proxyAssignments, groupId);
+      if (result.error || !result.proxy) {
+        throw new Error(result.error ?? "Could not assign a proxy from that group.");
+      }
+      await persistAssignments(result.assignments);
+      return result.proxy;
+    },
+    [persistAssignments, proxies, proxyAssignments],
+  );
+
   const refreshProxyForAccount = useCallback(
     async (accountId: string) => {
       const result = reassignProxyForAccount(proxies, accountId, proxyAssignments);
@@ -314,6 +327,7 @@ export function useBrowserSessions() {
     removeProxies,
     syncAssignments,
     getAssignedProxy,
+    assignProxyGroup,
     refreshProxyForAccount,
     updatePythonPath,
     setPythonPathDraft,

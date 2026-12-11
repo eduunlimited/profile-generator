@@ -3885,6 +3885,32 @@ textarea {
   text-align: center;
 }
 
+.entry-proxy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.entry-proxy-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entry-proxy-group {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.entry-proxy select {
+  max-width: 100%;
+  margin-top: 2px;
+  font-size: 12px;
+}
+
 .entries-source-toggle {
   display: flex;
   gap: 8px;

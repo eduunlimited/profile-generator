@@ -11,7 +11,7 @@ export const ENTRY_AUTOMATIONS: EntryAutomation[] = [
   {
     id: "sign-in",
     label: "Sign in",
-    detail: "Open the email's saved Camoufox session and the site's sign-in page.",
+    detail: "Sign in with the saved email and password, skip a phone prompt, and confirm Target says Hi.",
   },
 ];
 

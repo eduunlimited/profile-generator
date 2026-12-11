@@ -50,6 +50,8 @@ pub struct BrowserSessionLaunchRequest {
     pub entry_id: Option<String>,
     #[serde(default)]
     pub login_email: Option<String>,
+    #[serde(default)]
+    pub login_password: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -69,6 +71,8 @@ struct PythonLaunchPayload {
     entry_id: Option<String>,
     #[serde(default)]
     login_email: Option<String>,
+    #[serde(default)]
+    login_password: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -977,6 +981,7 @@ pub fn launch_browser_session(
         automation: request.automation.clone(),
         entry_id: request.entry_id.clone(),
         login_email: request.login_email.clone(),
+        login_password: request.login_password.clone(),
     };
 
     let payload_json =

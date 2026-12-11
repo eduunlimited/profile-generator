@@ -327,6 +327,7 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
             automation: launch.automation,
             entryId: entry.id,
             loginEmail: launch.loginEmail,
+            loginPassword: launch.loginPassword,
             shouldStop: () => stopRequestedRef.current.has(entry.id),
             onProxyAttempt: async ({ attempt, maxAttempts, endpoint }) => {
               const message =
@@ -346,7 +347,7 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
           started += 1;
           await patchEntry(entry.id, (current) =>
             current.status === "queued"
-              ? { ...current, message: "Opening Target, then the email step.", updatedAt: new Date().toISOString() }
+              ? { ...current, message: "Signing in with the password.", updatedAt: new Date().toISOString() }
               : current,
           );
         } catch (error) {

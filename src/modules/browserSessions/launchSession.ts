@@ -40,6 +40,7 @@ export interface OpenBrowserSessionOptions {
   automation?: string;
   entryId?: string;
   loginEmail?: string;
+  loginPassword?: string;
   onProxyAttempt?: (update: { attempt: number; maxAttempts: number; endpoint: string }) => void | Promise<void>;
   shouldStop?: () => boolean;
 }
@@ -67,6 +68,7 @@ export function buildBrowserSessionLaunchRequest(
     automation: options.automation,
     entryId: options.entryId,
     loginEmail: options.loginEmail,
+    loginPassword: options.loginPassword,
     proxyServer: proxy ? formatProxyServer(proxy) : undefined,
     timezone: resolveTimezoneForAccount(
       sessionKey,

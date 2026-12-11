@@ -230,8 +230,19 @@ async def run_session(request: dict[str, Any]) -> dict[str, Any]:
                     )
 
                 login_email = str(request.get("loginEmail") or "").strip()
-                await open_target_sign_in(page, on_verification, login_email)
-                _emit_automation(request, True, "Entered the email and pressed Continue.")
+                login_password = str(request.get("loginPassword") or "")
+
+                def on_progress(message: str) -> None:
+                    _emit_automation_progress(request, message)
+
+                greeting = await open_target_sign_in(
+                    page,
+                    on_verification,
+                    login_email,
+                    login_password,
+                    on_progress,
+                )
+                _emit_automation(request, True, f"Signed in. Target says {greeting}.")
             except Exception as exc:
                 _emit_automation(request, False, _friendly_error(exc))
         else:

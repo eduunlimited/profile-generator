@@ -288,6 +288,7 @@ export function useBrowserSessions() {
         automation?: string;
         entryId?: string;
         loginEmail?: string;
+        loginPassword?: string;
         onProxyAttempt?: (update: { attempt: number; maxAttempts: number; endpoint: string }) => void | Promise<void>;
         shouldStop?: () => boolean;
       },
@@ -305,6 +306,7 @@ export function useBrowserSessions() {
         automation: extras?.automation,
         entryId: extras?.entryId,
         loginEmail: extras?.loginEmail,
+        loginPassword: extras?.loginPassword,
         onProxyAttempt: extras?.onProxyAttempt,
         shouldStop: extras?.shouldStop,
       });

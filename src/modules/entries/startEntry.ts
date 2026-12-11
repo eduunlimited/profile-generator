@@ -8,6 +8,7 @@ export interface EntrySessionLaunch {
   automation: string;
   startUrl: string;
   loginEmail: string;
+  loginPassword: string;
 }
 
 export function launchKindForEntry(entry: AutomationEntry): string | null {
@@ -86,13 +87,19 @@ export function sessionLaunchForEntry(
   }
 
   const email = emailForEntry(entry, credentials, imapAccounts);
+  const site = entry.site.trim().toLowerCase();
   const matches = credentials.filter(
     (credential) => normalizeEmailForMatch(credentialLoginEmail(credential)) === email,
   );
   const preferred =
-    matches.find((credential) => credential.site.trim().toLowerCase() === entry.site.trim().toLowerCase()) ??
+    matches.find((credential) => credential.site.trim().toLowerCase() === site && credential.password.trim()) ??
+    matches.find((credential) => credential.site.trim().toLowerCase() === site) ??
+    matches.find((credential) => credential.password.trim()) ??
     matches[0] ??
     syntheticCredential(entry, email);
+  if (!preferred.password.trim()) {
+    throw new Error("That account has no password saved.");
+  }
   const grouped = matches.length > 0 ? matches : [preferred];
   const group = groupCredentialsByEmail(grouped).find((item) => item.sessionKey === emailSessionKey(preferred));
   if (!group) {
@@ -105,5 +112,6 @@ export function sessionLaunchForEntry(
     automation,
     startUrl: "https://www.target.com/",
     loginEmail: email,
+    loginPassword: preferred.password,
   };
 }

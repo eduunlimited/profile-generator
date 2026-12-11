@@ -38,6 +38,7 @@ export interface BrowserSessionLaunchRequest {
   automation?: string;
   entryId?: string;
   loginEmail?: string;
+  loginPassword?: string;
 }
 
 export interface BrowserSessionLaunchResult {

@@ -36,6 +36,8 @@ interface EntryAutomationEvent {
 }
 
 const ENTRY_COLUMNS = ["select", "site", "account", "proxy", "automation", "status", "actions"] as const;
+const MAX_OPEN_BROWSERS = 5;
+const WAITING_FOR_BROWSER = "Waiting. 5 browsers are already open.";
 
 type StatusFilter = "all" | EntryStatus;
 
@@ -99,6 +101,8 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
   const entriesRef = useRef<AutomationEntry[]>([]);
   const runningSessionsRef = useRef<Record<string, string>>({});
   const stopRequestedRef = useRef<Set<string>>(new Set());
+  const claimedIdsRef = useRef<Set<string>>(new Set());
+  const launchQueueRef = useRef<Promise<void>>(Promise.resolve());
   const sessions = useBrowserSessions();
   const proxyGroups = useMemo(() => sortProxyGroups(sessions.proxyGroups), [sessions.proxyGroups]);
 
@@ -297,23 +301,41 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
     });
   };
 
-  const startEntries = async (batch: AutomationEntry[]) => {
-    const pending = batch.filter((entry) => !runningIds.has(entry.id));
-    if (pending.length === 0) return;
-    setBusy(true);
-    setStatus(null);
-    setRunningIds((current) => {
-      const next = new Set(current);
-      for (const entry of pending) next.add(entry.id);
-      return next;
-    });
+  const waitForBrowserSlot = async (entryId: string) => {
+    let announced = false;
+    while (Object.keys(runningSessionsRef.current).length >= MAX_OPEN_BROWSERS) {
+      if (stopRequestedRef.current.has(entryId)) return;
+      if (!announced) {
+        announced = true;
+        setStatus(WAITING_FOR_BROWSER);
+        await patchEntry(entryId, (entry) =>
+          entry.status === "queued"
+            ? { ...entry, message: WAITING_FOR_BROWSER, updatedAt: new Date().toISOString() }
+            : entry,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  };
+
+  const runStartEntries = async (pending: AutomationEntry[]) => {
     let started = 0;
+    setStatus(null);
     try {
       for (let index = 0; index < pending.length; index += 1) {
         const entry = pending[index];
-        stopRequestedRef.current.delete(entry.id);
-        setStatus(`Starting ${index + 1} of ${pending.length}: ${entry.accountLabel}`);
         try {
+          if (stopRequestedRef.current.has(entry.id)) {
+            markStopped(entry.id);
+            continue;
+          }
+          await waitForBrowserSlot(entry.id);
+          if (stopRequestedRef.current.has(entry.id)) {
+            markStopped(entry.id);
+            continue;
+          }
+          setBusy(true);
+          setStatus(`Starting ${index + 1} of ${pending.length}: ${entry.accountLabel}`);
           const launch = sessionLaunchForEntry(entry, credentials, imapAccounts);
           await patchEntry(entry.id, (current) => ({
             ...current,
@@ -366,6 +388,9 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
           const message = formatInvokeError(error, "Could not start that entry.");
           setStatus(message);
           await patchEntry(entry.id, (current) => applyEntryResult(current, "failed", message));
+        } finally {
+          claimedIdsRef.current.delete(entry.id);
+          setBusy(false);
         }
       }
       if (started === pending.length) {
@@ -376,6 +401,28 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
     } finally {
       setBusy(false);
     }
+  };
+
+  const startEntries = (batch: AutomationEntry[]) => {
+    const pending = batch.filter(
+      (entry) =>
+        !runningIds.has(entry.id) &&
+        !claimedIdsRef.current.has(entry.id) &&
+        !runningSessionsRef.current[entry.id],
+    );
+    if (pending.length === 0) return;
+    for (const entry of pending) {
+      claimedIdsRef.current.add(entry.id);
+      stopRequestedRef.current.delete(entry.id);
+    }
+    setRunningIds((current) => {
+      const next = new Set(current);
+      for (const entry of pending) next.add(entry.id);
+      return next;
+    });
+    launchQueueRef.current = launchQueueRef.current
+      .catch(() => undefined)
+      .then(() => runStartEntries(pending));
   };
 
   const changeSelectedTasks = async (automationId: string) => {
@@ -531,6 +578,19 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
     (entry) => runningIds.has(entry.id) || Boolean(openSessions[entry.id]),
   );
 
+  const stopSelected = async () => {
+    if (selectedRunning.length === 0) {
+      setStatus("Select a running entry to stop.");
+      return;
+    }
+    setStatus(
+      `Stopping ${selectedRunning.length} ${selectedRunning.length === 1 ? "entry" : "entries"}.`,
+    );
+    for (const entry of selectedRunning) {
+      await stopEntry(entry);
+    }
+  };
+
   const handleRemoveSelected = async () => {
     const removing = entriesRef.current.filter((entry) => selectedIds.includes(entry.id));
     if (removing.length === 0) {
@@ -678,6 +738,14 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                 onClick={() => void startEntries(entries.filter((entry) => selectedIds.includes(entry.id)))}
               >
                 Start selected
+              </button>
+              <button
+                type="button"
+                className="btn-secondary btn-compact confirm-delete-btn"
+                disabled={selectedRunning.length === 0}
+                onClick={() => void stopSelected()}
+              >
+                Stop selected
               </button>
               <button
                 type="button"

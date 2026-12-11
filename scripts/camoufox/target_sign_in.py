@@ -21,6 +21,7 @@ SIGN_IN_BUTTON = re.compile(r"^\s*sign\s*in(\s+with\s+password)?\s*$", re.I)
 SKIP_BUTTON = re.compile(r"^\s*skip(\s+for now)?\s*$", re.I)
 PHONE_PROMPT = re.compile(r"add (your |a )?(mobile|phone)|mobile number|phone number", re.I)
 HI_GREETING = re.compile(r"hi,\s+\S+", re.I)
+HI_GREETING_LABEL = re.compile(r"^\s*hi,\s+\S+\s*$", re.I)
 TARGET_HOME = "https://www.target.com/"
 CLICK_GAP_MIN_MS = 1329
 CLICK_GAP_MAX_MS = 4892
@@ -276,28 +277,39 @@ def _on_target_home(page: Any) -> bool:
     return True
 
 
-async def _greeting_text(page: Any) -> str | None:
-    account = page.locator("#account, [data-test='@web/AccountLink']").or_(
-        page.get_by_role("link", name=HI_GREETING)
-    ).or_(page.get_by_role("button", name=HI_GREETING))
+async def _greeting_from_locator(locator: Any, max_length: int | None = None) -> str | None:
     try:
-        if await account.count():
-            text = " ".join((await account.first.inner_text()).split())
-            match = HI_GREETING.search(text)
-            if match:
-                return match.group(0)
-    except Exception:
-        pass
-    try:
-        header = page.locator("header").get_by_text(HI_GREETING)
-        if await header.count() and await header.first.is_visible():
-            text = " ".join((await header.first.inner_text()).split())
-            match = HI_GREETING.search(text)
-            if match:
-                return match.group(0)
+        count = await locator.count()
     except Exception:
         return None
+    for index in range(min(count, 8)):
+        item = locator.nth(index)
+        try:
+            if not await item.is_visible():
+                continue
+            text = " ".join((await item.inner_text()).split())
+        except Exception:
+            continue
+        if max_length is not None and len(text) > max_length:
+            continue
+        match = HI_GREETING.search(text)
+        if match:
+            return match.group(0)
     return None
+
+
+async def _greeting_text(page: Any) -> str | None:
+    account = page.locator("#account, [data-test='@web/AccountLink'], [data-test*='AccountLink']").or_(
+        page.get_by_role("link", name=HI_GREETING)
+    ).or_(page.get_by_role("button", name=HI_GREETING))
+    found = await _greeting_from_locator(account)
+    if found:
+        return found
+    top = page.locator("header, [role='banner'], nav").get_by_text(HI_GREETING)
+    found = await _greeting_from_locator(top)
+    if found:
+        return found
+    return await _greeting_from_locator(page.get_by_text(HI_GREETING_LABEL), max_length=40)
 
 
 async def _signed_in_greeting(page: Any) -> str | None:
@@ -428,6 +440,21 @@ async def _choose_password_sign_in(page: Any, on_verification: Notify | None, on
     raise RuntimeError("Target did not show the password field.")
 
 
+async def _wait_for_phone_prompt_to_clear(page: Any, on_verification: Notify | None) -> str | None:
+    """Give Skip time to leave the phone screen before treating it as still there."""
+    for _ in range(40):
+        if page.is_closed():
+            raise RuntimeError("The browser closed before Target confirmed the sign in.")
+        await _clear_verification_if_needed(page, on_verification)
+        greeting = await _signed_in_greeting(page)
+        if greeting:
+            return greeting
+        if await _phone_prompt_page(page) is None:
+            return None
+        await asyncio.sleep(0.5)
+    return None
+
+
 async def _confirm_signed_in(page: Any, on_verification: Notify | None, on_progress: Progress | None) -> str:
     skipped = 0
     for _ in range(80):
@@ -443,8 +470,18 @@ async def _confirm_signed_in(page: Any, on_verification: Notify | None, on_progr
                 raise RuntimeError("Target still asks to add a phone after Skip.")
             await _report(on_progress, "Skipping the phone prompt.")
             await pause_between_clicks()
-            await _click_skip(phone_page)
+            try:
+                await _click_skip(phone_page)
+            except RuntimeError:
+                greeting = await _signed_in_greeting(page)
+                if greeting:
+                    return greeting
+                if await _phone_prompt_page(page) is not None:
+                    raise
             skipped += 1
+            greeting = await _wait_for_phone_prompt_to_clear(page, on_verification)
+            if greeting:
+                return greeting
             continue
         await asyncio.sleep(0.5)
     raise RuntimeError("Target did not show Hi, [Name] after sign in.")

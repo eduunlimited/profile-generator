@@ -8,6 +8,7 @@ import { ACCOUNT_SITES } from "../../lib/profileEmailUtils";
 import type { AutomationEntry, Credential, EntryAccountSource, EntryStatus, ImapAccount, ProfileSummary } from "../../lib/types";
 import { useResizableTableColumns } from "../../hooks/useResizableTableColumns";
 import { ResizableTh, TableColGroup } from "../../components/ResizableTable";
+import { ConfirmDeleteModal } from "../../components/ConfirmDeleteModal";
 import { Field } from "../../components/ui";
 import { useBrowserSessions } from "../browserSessions/useBrowserSessions";
 import {
@@ -97,8 +98,11 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
   const [busy, setBusy] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
+  const [openSessions, setOpenSessions] = useState<Record<string, string>>({});
+  const [removeOpen, setRemoveOpen] = useState(false);
   const entriesRef = useRef<AutomationEntry[]>([]);
   const runningSessionsRef = useRef<Record<string, string>>({});
+  const stopRequestedRef = useRef<Set<string>>(new Set());
   const sessions = useBrowserSessions();
 
   useEffect(() => {
@@ -166,13 +170,40 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
   };
 
   const finishRunning = (id: string) => {
-    delete runningSessionsRef.current[id];
     setRunningIds((current) => {
       if (!current.has(id)) return current;
       const next = new Set(current);
       next.delete(id);
       return next;
     });
+  };
+
+  const rememberSession = (id: string, sessionId: string) => {
+    runningSessionsRef.current[id] = sessionId;
+    setOpenSessions((current) => ({ ...current, [id]: sessionId }));
+  };
+
+  const forgetSession = (id: string) => {
+    delete runningSessionsRef.current[id];
+    setOpenSessions((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const markStopped = (id: string) => {
+    finishRunning(id);
+    forgetSession(id);
+    const current = entriesRef.current.find((entry) => entry.id === id);
+    if (current?.status === "queued") {
+      void patchEntry(id, (entry) =>
+        entry.status === "queued"
+          ? { ...entry, message: "Stopped.", updatedAt: new Date().toISOString() }
+          : entry,
+      );
+    }
   };
 
   useEffect(() => {
@@ -196,6 +227,10 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
     void listen<EntryAutomationEvent>("entry-automation", (event) => {
       const { entryId, ok, message } = event.payload;
       if (!entryId) return;
+      if (stopRequestedRef.current.has(entryId)) {
+        markStopped(entryId);
+        return;
+      }
       finishRunning(entryId);
       const current = entriesRef.current.find((entry) => entry.id === entryId);
       if (!current) return;
@@ -211,8 +246,20 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
         .filter(([, key]) => key === sessionKey)
         .map(([id]) => id);
       for (const id of ended) {
+        const stopped = stopRequestedRef.current.has(id);
         const current = entriesRef.current.find((entry) => entry.id === id);
         finishRunning(id);
+        forgetSession(id);
+        if (stopped) {
+          if (current && current.status === "queued") {
+            void patchEntry(id, (entry) =>
+              entry.status === "queued"
+                ? { ...entry, message: "Stopped.", updatedAt: new Date().toISOString() }
+                : entry,
+            );
+          }
+          continue;
+        }
         if (current && current.status === "queued") {
           void patchEntry(id, (entry) =>
             applyEntryResult(entry, "failed", "The browser closed before Target sign in opened."),
@@ -265,6 +312,7 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
     try {
       for (let index = 0; index < pending.length; index += 1) {
         const entry = pending[index];
+        stopRequestedRef.current.delete(entry.id);
         setStatus(`Starting ${index + 1} of ${pending.length}: ${entry.accountLabel}`);
         try {
           const launch = sessionLaunchForEntry(entry, credentials, imapAccounts);
@@ -281,14 +329,23 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
             entryId: entry.id,
             loginEmail: launch.loginEmail,
           });
-          runningSessionsRef.current[entry.id] = result.sessionId;
+          rememberSession(entry.id, result.sessionId);
+          if (stopRequestedRef.current.has(entry.id)) {
+            await sessions.stopSession(result.sessionId);
+            continue;
+          }
           await patchEntry(entry.id, (current) =>
             current.status === "queued"
               ? { ...current, message: "Opening Target, then the email step.", updatedAt: new Date().toISOString() }
               : current,
           );
         } catch (error) {
+          if (stopRequestedRef.current.has(entry.id)) {
+            markStopped(entry.id);
+            continue;
+          }
           finishRunning(entry.id);
+          forgetSession(entry.id);
           await patchEntry(entry.id, (current) =>
             applyEntryResult(current, "failed", formatInvokeError(error, "Could not start that entry.")),
           );
@@ -300,16 +357,53 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
     }
   };
 
-  const handleRemove = async (entry: AutomationEntry) => {
+  const stopEntry = async (entry: AutomationEntry) => {
+    stopRequestedRef.current.add(entry.id);
+    const sessionId = runningSessionsRef.current[entry.id];
+    if (!sessionId) return;
+    setStatus(null);
+    try {
+      await sessions.stopSession(sessionId);
+    } catch (error) {
+      markStopped(entry.id);
+      stopRequestedRef.current.delete(entry.id);
+      setStatus(formatInvokeError(error, "Could not stop that entry."));
+    }
+  };
+
+  const selectedEntries = entries.filter((entry) => selectedIds.includes(entry.id));
+  const selectedRunning = selectedEntries.filter(
+    (entry) => runningIds.has(entry.id) || Boolean(openSessions[entry.id]),
+  );
+
+  const handleRemoveSelected = async () => {
+    const removing = entriesRef.current.filter((entry) => selectedIds.includes(entry.id));
+    if (removing.length === 0) {
+      setRemoveOpen(false);
+      return;
+    }
     setBusy(true);
     setStatus(null);
     try {
-      const next = entriesRef.current.filter((item) => item.id !== entry.id);
-      await commitEntries(next);
-      setSelectedIds((current) => current.filter((id) => id !== entry.id));
-      finishRunning(entry.id);
+      for (const entry of removing) {
+        const sessionId = runningSessionsRef.current[entry.id];
+        if (!sessionId) continue;
+        stopRequestedRef.current.add(entry.id);
+        try {
+          await sessions.stopSession(sessionId);
+        } catch {
+          stopRequestedRef.current.delete(entry.id);
+        }
+        finishRunning(entry.id);
+        forgetSession(entry.id);
+      }
+      const drop = new Set(removing.map((entry) => entry.id));
+      await commitEntries(entriesRef.current.filter((entry) => !drop.has(entry.id)));
+      setSelectedIds((current) => current.filter((id) => !drop.has(id)));
+      setRemoveOpen(false);
+      setStatus(`Removed ${removing.length} ${removing.length === 1 ? "entry" : "entries"}.`);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Could not remove that entry.");
+      setStatus(error instanceof Error ? error.message : "Could not remove the selected entries.");
     } finally {
       setBusy(false);
     }
@@ -344,9 +438,8 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
           <div>
             <h2>Entries</h2>
             <p className="muted">
-              Load a site and an account, then assign an automation. Start selected rows or every
-              queued row. A Target sign-in opens that email&apos;s Camoufox session, then clicks
-              Account and Sign in or create account.
+              Load a site and an account, then assign an automation. Start a row, the selected
+              rows, or every queued row. Stop closes that entry&apos;s browser.
             </p>
           </div>
         </div>
@@ -420,6 +513,14 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
               >
                 Start all queued
               </button>
+              <button
+                type="button"
+                className="btn-secondary btn-compact confirm-delete-btn"
+                disabled={busy || selectedEntries.length === 0}
+                onClick={() => setRemoveOpen(true)}
+              >
+                Remove
+              </button>
               <button type="button" className="btn-secondary btn-compact" disabled={busy} onClick={() => setLoadOpen(true)}>
                 Load accounts
               </button>
@@ -479,7 +580,8 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                     </tr>
                   ) : (
                     filtered.map((entry) => {
-                      const running = runningIds.has(entry.id);
+                      const active = runningIds.has(entry.id);
+                      const canStop = active || Boolean(openSessions[entry.id]);
                       return (
                       <tr key={entry.id}>
                         <td className="col-select">
@@ -498,10 +600,10 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                         <td title={automationById(entry.automationId)?.detail}>{automationLabel(entry.automationId)}</td>
                         <td>
                           <span
-                            className={`entry-result entry-result-${running ? "running" : entry.status}`}
+                            className={`entry-result entry-result-${active ? "running" : entry.status}`}
                             title={entry.message || undefined}
                           >
-                            {resultLabel(entry.status, running)}
+                            {resultLabel(entry.status, active)}
                           </span>
                           {entry.message ? <span className="entry-result-message">{entry.message}</span> : null}
                         </td>
@@ -509,11 +611,11 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
                         <td className="col-actions">
                           <button
                             type="button"
-                            className="btn-secondary btn-compact"
-                            disabled={busy || running}
-                            onClick={() => void handleRemove(entry)}
+                            className={`btn-secondary btn-compact${canStop ? " confirm-delete-btn" : ""}`}
+                            disabled={!canStop && busy}
+                            onClick={() => void (canStop ? stopEntry(entry) : startEntries([entry]))}
                           >
-                            Remove
+                            {canStop ? "Stop" : "Start"}
                           </button>
                         </td>
                       </tr>
@@ -528,6 +630,20 @@ export function EntriesPanel({ credentials, profiles }: EntriesPanelProps) {
 
         {status ? <p className="form-status browser-sessions-status">{status}</p> : null}
       </section>
+
+      <ConfirmDeleteModal
+        open={removeOpen}
+        title="Remove entries"
+        message={
+          selectedRunning.length > 0
+            ? `Remove ${selectedEntries.length} selected ${selectedEntries.length === 1 ? "entry" : "entries"}? Browsers for running entries will close.`
+            : `Remove ${selectedEntries.length} selected ${selectedEntries.length === 1 ? "entry" : "entries"}?`
+        }
+        confirmLabel="Remove"
+        busy={busy}
+        onClose={() => setRemoveOpen(false)}
+        onConfirm={() => void handleRemoveSelected()}
+      />
 
       {loadOpen ? (
         <LoadEntriesModal

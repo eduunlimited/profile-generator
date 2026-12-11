@@ -225,6 +225,7 @@ pub fn run() {
             commands::openai_chat_completion,
             commands::test_openai_connection,
             commands::launch_browser_session,
+            commands::stop_browser_session,
             commands::list_running_browser_sessions,
             commands::check_camoufox,
             commands::bundled_runtime_info,

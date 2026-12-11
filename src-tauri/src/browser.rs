@@ -133,24 +133,78 @@ impl BrowserSessionRegistry {
         self.0.lock().unwrap().contains_key(account_id)
     }
 
+    pub fn pid(&self, account_id: &str) -> Option<u32> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(account_id)
+            .copied()
+            .filter(|pid| *pid != 0)
+    }
+
     pub fn kill_all(&self) {
-        #[cfg(windows)]
-        {
-            let pids: Vec<u32> = self.0.lock().unwrap().values().copied().collect();
-            for pid in pids {
-                if pid == 0 {
-                    continue;
-                }
-                let _ = hidden_command("taskkill")
-                    .args(["/F", "/T", "/PID", &pid.to_string()])
-                    .status();
-            }
+        let pids: Vec<u32> = self.0.lock().unwrap().values().copied().collect();
+        for pid in pids {
+            kill_process_tree(pid);
         }
     }
 
     fn registered_ids(&self) -> Vec<String> {
         self.0.lock().unwrap().keys().cloned().collect()
     }
+}
+
+fn kill_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let _ = hidden_command("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+    }
+}
+
+fn marker_pid(app: &AppHandle, session_id: &str) -> Option<u32> {
+    let base = app.path().app_data_dir().ok()?.join("browser-sessions");
+    let entries = fs::read_dir(base).ok()?;
+    for entry in entries.flatten() {
+        let marker_path = entry.path().join("session-running.json");
+        let Ok(raw) = fs::read_to_string(&marker_path) else {
+            continue;
+        };
+        let Ok(marker) = serde_json::from_str::<SessionRunningMarker>(&raw) else {
+            continue;
+        };
+        if marker.account_id == session_id && is_pid_running(marker.pid) {
+            return Some(marker.pid);
+        }
+    }
+    None
+}
+
+pub fn stop_browser_session(
+    app: &AppHandle,
+    registry: &BrowserSessionRegistry,
+    session_id: &str,
+) -> Result<(), String> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Err("Missing browser session.".to_string());
+    }
+    let pid = registry
+        .pid(session_id)
+        .or_else(|| marker_pid(app, session_id))
+        .ok_or_else(|| "That browser session is not running.".to_string())?;
+    kill_process_tree(pid);
+    Ok(())
 }
 
 fn is_pid_running(pid: u32) -> bool {

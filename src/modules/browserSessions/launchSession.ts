@@ -106,6 +106,13 @@ export async function testProxy(proxyServer: string): Promise<ProxyTestResult> {
   return invoke<ProxyTestResult>("test_proxy", { proxyServer });
 }
 
+export async function stopBrowserSession(sessionId: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("Browser sessions require the desktop app. Run npm run dev:app.");
+  }
+  await invoke("stop_browser_session", { sessionId });
+}
+
 export async function listRunningBrowserSessions(): Promise<string[]> {
   if (!isTauriRuntime()) {
     return [];

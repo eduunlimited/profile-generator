@@ -544,6 +544,15 @@ pub async fn launch_browser_session(
 }
 
 #[tauri::command]
+pub fn stop_browser_session(
+    app: AppHandle,
+    registry: tauri::State<'_, crate::browser::BrowserSessionRegistry>,
+    session_id: String,
+) -> Result<(), String> {
+    crate::browser::stop_browser_session(&app, registry.inner(), &session_id)
+}
+
+#[tauri::command]
 pub fn list_running_browser_sessions(
     app: AppHandle,
     registry: tauri::State<'_, crate::browser::BrowserSessionRegistry>,

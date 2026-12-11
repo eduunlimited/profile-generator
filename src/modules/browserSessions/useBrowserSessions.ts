@@ -5,7 +5,13 @@ import { adoptEmailProxyAssignments, emailSessionKey, type EmailSessionGroup } f
 import { isTauriRuntime } from "../../lib/env";
 import { getPythonPath, savePythonPath } from "../../lib/browserStorage";
 import { initLocalDataStore } from "../../lib/localDataStore";
-import { checkCamoufoxReady, getBundledRuntimeInfo, listRunningBrowserSessions, openBrowserSession } from "./launchSession";
+import {
+  checkCamoufoxReady,
+  getBundledRuntimeInfo,
+  listRunningBrowserSessions,
+  openBrowserSession,
+  stopBrowserSession,
+} from "./launchSession";
 import {
   ensureProxyAssignments,
   reassignProxyForAccount,
@@ -276,6 +282,15 @@ export function useBrowserSessions() {
     [proxies, proxyAssignments, pythonPath, persistPythonPath, persistAssignments, refreshRunningSessions],
   );
 
+  const stopSession = useCallback(async (sessionId: string) => {
+    await stopBrowserSession(sessionId);
+    setRunningAccountIds((current) => {
+      const next = new Set(current);
+      next.delete(sessionId);
+      return next;
+    });
+  }, []);
+
   const isAccountSessionRunning = useCallback(
     (accountId: string) => runningAccountIds.has(accountId),
     [runningAccountIds],
@@ -304,6 +319,7 @@ export function useBrowserSessions() {
     setPythonPathDraft,
     testCamoufox,
     openSessionForAccount,
+    stopSession,
     isAccountSessionRunning,
     enabledProxyCount: proxies.filter((proxy) => proxy.enabled).length,
   };
